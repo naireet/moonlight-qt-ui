@@ -495,6 +495,7 @@ bool NvComputer::updateAppList(QVector<NvApp> newAppList) {
                 newApp.directLaunch = existingApp.directLaunch;
                 newApp.favorite = existingApp.favorite;
                 newApp.favoriteOrder = existingApp.favoriteOrder;
+                newApp.preferredProfileId = existingApp.preferredProfileId;
             }
         }
     }
