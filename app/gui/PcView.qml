@@ -30,6 +30,7 @@ FocusScope {
     // ListView for why. These properties carry the data for whichever
     // host the dialog is currently open for.
     property int hostActionsIndex: -1
+    property string hostActionsUuid: ""
     property string hostActionsName: ""
     property bool hostActionsOnline: false
     property bool hostActionsPaired: false
@@ -37,7 +38,7 @@ FocusScope {
     property string hostActionsDetails: ""
     property bool hostActionsGameMode: false
 
-    function openHostActions(idx, name, online, paired, wakeable, details) {
+    function openHostActions(idx, uuid, name, online, paired, wakeable, details) {
         // Grab a single clean snapshot of the screen for the dialog's
         // blurred backdrop *before* the scrim/dialog become visible. This
         // must happen exactly once per open, not continuously ("live"):
@@ -49,6 +50,7 @@ FocusScope {
         // happened before this fix.
         hostActionsBackdropSource.scheduleUpdate()
         hostActionsIndex = idx
+        hostActionsUuid = uuid
         hostActionsName = name
         hostActionsOnline = online
         hostActionsPaired = paired
@@ -100,6 +102,11 @@ FocusScope {
 
     function pairingComplete(error)
     {
+        // Ignore stale pairing completions if the dialog was already cancelled
+        if (!pairDialog.pairingInProgress) {
+            return
+        }
+
         // Close the PIN dialog
         pairDialog.close()
 
@@ -118,6 +125,7 @@ FocusScope {
 
             if (detectedPortBlocking) {
                 errorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")
+                errorDialog.helpText = ""
             }
             else {
                 errorDialog.helpText = qsTr("Click the Help button for possible solutions.")
@@ -129,7 +137,7 @@ FocusScope {
 
     function createModel()
     {
-        var model = Qt.createQmlObject('import ComputerModel 1.0; ComputerModel {}', parent, '')
+        var model = Qt.createQmlObject('import ComputerModel 1.0; ComputerModel {}', pcView, '')
         model.initialize(ComputerManager)
         model.pairingCompleted.connect(pairingComplete)
         model.connectionTestCompleted.connect(testConnectionDialog.connectionTestComplete)
@@ -173,8 +181,7 @@ FocusScope {
     // very next line -- for a component as large as AppView.qml (aurora
     // background, pill header, themed context menu, etc.) the engine can
     // still be compiling it asynchronously on the first load in a session,
-    // which made component.createObject() silently return null and made
-    // stackView.push(null) a no-op ("StackView: push: nothing to push"),
+    // which makes pushing it a no-op ("StackView: push: nothing to push"),
     // i.e. clicking a host appeared to do nothing. Handle both the
     // already-ready (common, cached) case and the not-yet-ready (first
     // load) case explicitly instead of assuming synchronous completion.
@@ -184,8 +191,9 @@ FocusScope {
 
         function finishPush() {
             if (component.status === Component.Ready) {
-                var appView = component.createObject(stackView, properties)
-                stackView.push(appView)
+                if (pcView.StackView.status === StackView.Active) {
+                    stackView.push(component, properties)
+                }
             }
             else if (component.status === Component.Error) {
                 console.log("Failed to load " + componentUrl + ": " + component.errorString())
@@ -467,7 +475,7 @@ FocusScope {
 
         Keys.onDeletePressed: {
             if (pcList.currentItem) {
-                deletePcDialog.pcIndex = pcList.currentIndex
+                deletePcDialog.pcUuid = pcList.currentItem.pcUuid
                 deletePcDialog.pcName = pcList.currentItem.pcName
                 deletePcDialog.open()
             }
@@ -480,6 +488,7 @@ FocusScope {
 
             readonly property bool isSelected: pcList.currentIndex === index
             readonly property string pcName: model.name
+            readonly property string pcUuid: model.uuid
             readonly property bool isOnline: model.online
 
             // Opens the shared, root-level Host Actions dialog for THIS
@@ -493,12 +502,16 @@ FocusScope {
             // this delegate's small per-host bounding box instead of the
             // full window.
             function openContextMenu() {
-                pcView.openHostActions(index, model.name, model.online, model.paired, model.wakeable, model.details)
+                pcView.openHostActions(index, model.uuid, model.name, model.online, model.paired, model.wakeable, model.details)
             }
 
             function activate() {
                 if (!pcDelegate.isSelected) {
                     pcList.currentIndex = index
+                    return
+                }
+
+                if (pcView.StackView.status !== StackView.Active) {
                     return
                 }
 
@@ -510,9 +523,9 @@ FocusScope {
                     }
                     else if (model.paired) {
                         // go to game view
-                        pushAppView({"computerIndex": index, "objectName": model.name})
+                        pushAppView({"computerUuid": model.uuid, "objectName": model.name})
                     }
-                    else {
+                    else if (!pairDialog.pairingInProgress) {
                         var pin = computerModel.generatePinString()
 
                         // Kick off pairing in the background
@@ -936,7 +949,7 @@ FocusScope {
 
                     onClicked: {
                         pcContextMenu.close()
-                        renamePcDialog.pcIndex = pcView.hostActionsIndex
+                        renamePcDialog.pcUuid = pcView.hostActionsUuid
                         renamePcDialog.originalName = pcView.hostActionsName
                         renamePcDialog.open()
                     }
@@ -964,7 +977,7 @@ FocusScope {
 
                     onClicked: {
                         pcContextMenu.close()
-                        deletePcDialog.pcIndex = pcView.hostActionsIndex
+                        deletePcDialog.pcUuid = pcView.hostActionsUuid
                         deletePcDialog.pcName = pcView.hostActionsName
                         deletePcDialog.open()
                     }
@@ -1070,7 +1083,7 @@ FocusScope {
 
                         onClicked: {
                             pcContextMenu.close()
-                            pushAppView({"computerIndex": pcView.hostActionsIndex, "objectName": pcView.hostActionsName, "showHiddenGames": true})
+                            pushAppView({"computerUuid": pcView.hostActionsUuid, "objectName": pcView.hostActionsName, "showHiddenGames": true})
                         }
                     }
 
@@ -1277,9 +1290,16 @@ FocusScope {
 
         // don't allow edits to the rest of the window while open
         property string pin : "0000"
+        property bool pairingInProgress : false
         text:qsTr("Please enter %1 on your host PC. This dialog will close when pairing is completed.").arg(pin)+"\n\n"+
              qsTr("If your host PC is running Sunshine, navigate to the Sunshine web UI to enter the PIN.")
         standardButtons: Dialog.Cancel
+        onAboutToShow: {
+            pairingInProgress = true
+        }
+        onAboutToHide: {
+            pairingInProgress = false
+        }
         onRejected: {
             // FIXME: We should interrupt pairing here
         }
@@ -1288,13 +1308,13 @@ FocusScope {
     NavigableMessageDialog {
         id: deletePcDialog
         // don't allow edits to the rest of the window while open
-        property int pcIndex : -1
+        property string pcUuid : ""
         property string pcName : ""
         text: qsTr("Are you sure you want to remove '%1'?").arg(pcName)
         standardButtons: Dialog.Yes | Dialog.No
 
         onAccepted: {
-            computerModel.deleteComputer(pcIndex)
+            computerModel.deleteComputer(pcUuid)
         }
     }
 
@@ -1337,7 +1357,7 @@ FocusScope {
         id: renamePcDialog
         property string label: qsTr("Enter the new name for this PC:")
         property string originalName
-        property int pcIndex : -1;
+        property string pcUuid : ""
 
         standardButtons: Dialog.Ok | Dialog.Cancel
 
@@ -1352,7 +1372,7 @@ FocusScope {
 
         onAccepted: {
             if (editText.text) {
-                computerModel.renameComputer(pcIndex, editText.text)
+                computerModel.renameComputer(pcUuid, editText.text)
             }
         }
 

@@ -21,7 +21,7 @@ Item {
     // "reconnecting" mode driven by a StreamReconnector, then swaps in a
     // fresh Session and runs the normal start path again to resume.
     // reconnectDeadline is non-zero from the drop until a resumed stream has
-    // stayed up for healthyStreamTimer's interval, so attempts that fail in
+    // stayed up for healthyStreamTime, so attempts that fail in
     // between (host hasn't dropped the old session yet, no video, etc.) keep
     // retrying against the same deadline instead of restarting it.
     property bool reconnecting : false
@@ -31,11 +31,11 @@ Item {
     property string reconnectHostName : ""
     property string lostErrorText : ""
     property bool connected : false
-    property bool streamHealthy : false
+    property double connectedTime : 0
 
-    // The finished Session is parked here until its cleanup emits
-    // readyForDeletion, since it must not be garbage collected before then
-    property var retiredSession : null
+    // Only a stream that stayed up this long counts as having worked.
+    // Comfortably past moonlight-common-c's initial no-video timeouts.
+    readonly property int healthyStreamTime : 15000
 
     Item {
         anchors.fill: parent
@@ -79,9 +79,9 @@ Item {
     function connectionStarted()
     {
         // Only a stream that stays up past the initial video timeouts counts
-        // as working (see healthyStreamTimer)
+        // as working (see healthyStreamTime)
         connected = true
-        healthyStreamTimer.restart()
+        connectedTime = Date.now()
 
         // Hide the UI contents so the user doesn't
         // see them briefly when we pop off the StackView
@@ -105,11 +105,12 @@ Item {
 
     function quitStarting()
     {
-        // Avoid the push transition animation
-        var component = Qt.createComponent("QuitSegue.qml")
-        stackView.replace(stackView.currentItem, component.createObject(stackView, {"appName": appName}), StackView.Immediate)
+        // Reuse this segue view so we stay alive until sessionFinished() fires
+        stageText = qsTranslate("QuitSegue", "Quitting %1...").arg(appName)
+        stageSpinner.visible = true
+        stageLabel.visible = true
 
-        // Show the Qt window again to show quit segue
+        // Show the Qt window again to show quit status
         window.visible = true
     }
 
@@ -155,21 +156,6 @@ Item {
         }
     }
 
-    function sessionReadyForDeletion()
-    {
-        // Garbage collect the Session object since it's pretty heavyweight
-        // and keeps other libraries (like SDL_TTF) around until it is deleted.
-        // During auto-reconnect the finished session is the retired one, and
-        // `session` may already be the next attempt.
-        if (retiredSession) {
-            retiredSession = null
-        }
-        else {
-            session = null
-        }
-        gc()
-    }
-
     function connectSession()
     {
         session.stageStarting.connect(stageStarting)
@@ -178,7 +164,16 @@ Item {
         session.displayLaunchError.connect(displayLaunchError)
         session.quitStarting.connect(quitStarting)
         session.sessionFinished.connect(sessionFinished)
-        session.readyForDeletion.connect(sessionReadyForDeletion)
+    }
+
+    function disconnectSession()
+    {
+        session.stageStarting.disconnect(stageStarting)
+        session.stageFailed.disconnect(stageFailed)
+        session.connectionStarted.disconnect(connectionStarted)
+        session.displayLaunchError.disconnect(displayLaunchError)
+        session.quitStarting.disconnect(quitStarting)
+        session.sessionFinished.disconnect(sessionFinished)
     }
 
     function startSession()
@@ -186,6 +181,7 @@ Item {
         // Hook up our signals
         connectSession()
         connected = false
+        connectedTime = 0
 
         // Ensure the SystemProperties async thread is finished,
         // since it may currently be using the SDL video subsystem
@@ -218,9 +214,12 @@ Item {
     // in) reconnect mode instead of finishing the stream.
     function tryStartReconnect()
     {
-        var wasHealthy = streamHealthy
-        healthyStreamTimer.stop()
-        streamHealthy = false
+        // Use the clock rather than a Timer, since Qt's event loop is blocked
+        // for the duration of the stream
+        var wasHealthy = connected && Date.now() - connectedTime >= healthyStreamTime
+        if (wasHealthy) {
+            reconnectDeadline = 0
+        }
 
         if (!session || StreamingPreferences.autoReconnectTimeout <= 0) {
             return false
@@ -257,14 +256,9 @@ Item {
             return false
         }
 
-        // Stop listening to the finished session except for its cleanup
-        session.stageStarting.disconnect(stageStarting)
-        session.stageFailed.disconnect(stageFailed)
-        session.connectionStarted.disconnect(connectionStarted)
-        session.displayLaunchError.disconnect(displayLaunchError)
-        session.quitStarting.disconnect(quitStarting)
-        session.sessionFinished.disconnect(sessionFinished)
-        retiredSession = session
+        // Stop listening to the finished session. It is owned by C++ from
+        // here on and deletes itself once its cleanup is done.
+        disconnectSession()
         session = null
 
         reconnector = r
@@ -397,16 +391,6 @@ Item {
         onTriggered: updateReconnectCountdown()
     }
 
-    Timer {
-        id: healthyStreamTimer
-        // Comfortably past moonlight-common-c's initial no-video timeouts
-        interval: 15000
-        onTriggered: {
-            streamHealthy = true
-            reconnectDeadline = 0
-        }
-    }
-
     StackView.onDeactivating: {
         // Show the toolbar again when popped off the stack (see the
         // comment in QuitSegue.qml's StackView.onActivated for why this
@@ -416,6 +400,11 @@ Item {
 
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
+
+        // Disconnect signals from the Session object
+        if (session) {
+            disconnectSession()
+        }
     }
 
     StackView.onActivated: {
@@ -460,7 +449,6 @@ Item {
             // Initialize the session and probe for host/client capabilities
             if (!session.initialize(window)) {
                 sessionFinished(0);
-                sessionReadyForDeletion();
                 return;
             }
 

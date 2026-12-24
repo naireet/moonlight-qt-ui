@@ -10,9 +10,8 @@ import StreamingPreferences 1.0
 import StreamingProfileManager 1.0
 
 CenteredGridView {
-    property int computerIndex
+    property string computerUuid
     property AppModel appModel : createModel()
-    property bool activated
     property bool showHiddenGames
     property bool showGames
     property int tileWidth: Math.round(220 * StreamingPreferences.appGridTileScale / 100)
@@ -64,7 +63,6 @@ CenteredGridView {
 
     StackView.onActivated: {
         appModel.computerLost.connect(computerLost)
-        activated = true
 
         // Highlight the first item if a gamepad is connected
         if (currentIndex === -1 && SdlGamepadKeyNavigation.getConnectedGamepads() > 0) {
@@ -91,13 +89,12 @@ CenteredGridView {
         }
 
         appModel.computerLost.disconnect(computerLost)
-        activated = false
     }
 
     function createModel()
     {
         var model = Qt.createQmlObject('import AppModel 1.0; AppModel {}', appGrid, '')
-        model.initialize(ComputerManager, computerIndex, showHiddenGames)
+        model.initialize(ComputerManager, computerUuid, showHiddenGames)
         return model
     }
 
@@ -600,13 +597,17 @@ CenteredGridView {
 
         function launchOrResumeSelectedApp(quitExistingApp)
         {
+            if (appGrid.StackView.status !== StackView.Active) {
+                return
+            }
+
             var runningId = appModel.getRunningAppId()
             if (runningId !== 0 && runningId !== model.appid) {
                 if (quitExistingApp) {
                     quitAppDialog.appName = appModel.getRunningAppName()
                     quitAppDialog.segueToStream = true
                     quitAppDialog.nextAppName = model.name
-                    quitAppDialog.nextAppIndex = index
+                    quitAppDialog.nextAppId = model.appid
                     quitAppDialog.nextBoxArtImageUrl = segueBoxArtImageUrl
                     quitAppDialog.open()
                 }
@@ -615,13 +616,12 @@ CenteredGridView {
             }
 
             var component = Qt.createComponent("StreamSegue.qml")
-            var segue = component.createObject(stackView, {
-                                                   "appName": model.name,
-                                                   "session": appModel.createSessionForApp(index),
-                                                   "boxArtImageUrl": segueBoxArtImageUrl,
-                                                   "isResume": runningId === model.appid
-                                               })
-            stackView.push(segue)
+            stackView.push(component, {
+                               "appName": model.name,
+                               "session": appModel.createSessionForApp(model.appid),
+                               "boxArtImageUrl": segueBoxArtImageUrl,
+                               "isResume": runningId === model.appid
+                           })
         }
 
         onClicked: {
@@ -675,6 +675,10 @@ CenteredGridView {
         }
 
         function doQuitGame() {
+            if (appGrid.StackView.status !== StackView.Active) {
+                return
+            }
+
             quitAppDialog.appName = appModel.getRunningAppName()
             quitAppDialog.segueToStream = false
             quitAppDialog.open()
@@ -951,13 +955,12 @@ CenteredGridView {
                 onClicked: {
                     StreamingPreferences.appViewCoverflow = true
                     var component = Qt.createComponent("AppCoverflowView.qml")
-                    var coverflowView = component.createObject(stackView, {
-                                                                    "objectName": appGrid.objectName,
-                                                                    "computerIndex": computerIndex,
-                                                                    "showHiddenGames": showHiddenGames,
-                                                                    "showGames": showGames
-                                                                })
-                    stackView.replace(appGrid, coverflowView, StackView.Immediate)
+                    stackView.replace(appGrid, component, {
+                                          "objectName": appGrid.objectName,
+                                          "computerUuid": computerUuid,
+                                          "showHiddenGames": showHiddenGames,
+                                          "showGames": showGames
+                                      }, StackView.Immediate)
                 }
 
                 Keys.onRightPressed: appGridProfileButton.forceActiveFocus(Qt.TabFocus)
@@ -1088,7 +1091,7 @@ CenteredGridView {
         property string appName : ""
         property bool segueToStream : false
         property string nextAppName: ""
-        property int nextAppIndex: 0
+        property int nextAppId: 0
         property string nextBoxArtImageUrl: ""
         text:qsTr("Are you sure you want to quit %1? Any unsaved progress will be lost.").arg(appName)
         standardButtons: Dialog.Yes | Dialog.No
@@ -1097,18 +1100,25 @@ CenteredGridView {
             var component = Qt.createComponent("QuitSegue.qml")
             var params = {"appName": appName, "quitRunningAppFn": function() { appModel.quitRunningApp() }}
             if (segueToStream) {
-                // Store the session and app name if we're going to stream after
-                // successfully quitting the old app.
-                params.nextAppName = nextAppName
-                params.nextSession = appModel.createSessionForApp(nextAppIndex)
-                params.nextBoxArtImageUrl = nextBoxArtImageUrl
+                var nextSession = appModel.createSessionForApp(nextAppId)
+                if (nextSession !== null) {
+                    // Store the session and app name if we're going to stream after
+                    // successfully quitting the old app.
+                    params.nextAppName = nextAppName
+                    params.nextSession = nextSession
+                    params.nextBoxArtImageUrl = nextBoxArtImageUrl
+                }
+                else {
+                    params.nextAppName = null
+                    params.nextSession = null
+                }
             }
             else {
                 params.nextAppName = null
                 params.nextSession = null
             }
 
-            stackView.push(component.createObject(stackView, params))
+            stackView.push(component, params)
         }
 
         onAccepted: quitApp()

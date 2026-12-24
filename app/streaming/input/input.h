@@ -5,10 +5,10 @@
 
 #include "SDL_compat.h"
 
-class SdlInputHandler;
+#include <QSet>
+#include <QStringList>
 
 struct GamepadState {
-    SdlInputHandler* inputHandler;
     SDL_GameController* controller;
     SDL_JoystickID jsId;
     short index;
@@ -21,16 +21,17 @@ struct GamepadState {
 
     SDL_TimerID mouseEmulationTimer;
     uint32_t lastStartDownTime;
+    uint32_t emulatedMouseButtons;
 
     bool clickpadButtonEmulationEnabled;
     bool emulatedClickpadButtonDown;
 
 #if SDL_VERSION_ATLEAST(2, 0, 14)
-    uint8_t gyroReportPeriodMs;
+    uint16_t gyroReportPeriodMs;
     float lastGyroEventData[SDL_arraysize(SDL_ControllerSensorEvent::data)];
     uint32_t lastGyroEventTime;
 
-    uint8_t accelReportPeriodMs;
+    uint16_t accelReportPeriodMs;
     float lastAccelEventData[SDL_arraysize(SDL_ControllerSensorEvent::data)];
     uint32_t lastAccelEventTime;
 #endif
@@ -84,6 +85,8 @@ struct DualSenseOutputReport{
 #define GAMEPAD_HAPTIC_SIMPLE_HIFREQ_MOTOR_WEIGHT 0.33
 #define GAMEPAD_HAPTIC_SIMPLE_LOWFREQ_MOTOR_WEIGHT 0.8
 
+#define SDL_CODE_MOUSE_EMULATION_TICK 200
+
 class SdlInputHandler
 {
 public:
@@ -133,6 +136,8 @@ public:
 
     void handleTouchFingerEvent(SDL_TouchFingerEvent* event);
 
+    void handleMouseEmulationTick(int slot);
+
     int getAttachedGamepadMask();
 
     void raiseAllKeys();
@@ -140,6 +145,11 @@ public:
     // Sends a held Shift+Tab to open/close the Steam overlay on the host.
     // Ignored if a previous keystroke is still being held.
     void sendSteamOverlayKeystroke();
+
+    // Releases Shift+Tab early if a keystroke is still being held
+    void cancelSteamOverlayKeyHold();
+
+    void releaseAllEmulatedMouseButtons();
 
     void notifyMouseLeave();
 
@@ -181,7 +191,7 @@ private:
     GamepadState*
     findStateForGamepad(SDL_JoystickID id);
 
-    void sendGamepadState(GamepadState* state, int additionalButtons = 0);
+    void sendGamepadState(GamepadState* state);
 
     void sendGamepadBatteryState(GamepadState* state, SDL_JoystickPowerLevel level);
 
@@ -192,6 +202,8 @@ private:
     void disableTouchFeedback();
 
     void handleRelativeFingerEvent(SDL_TouchFingerEvent* event);
+
+    void releasePendingMouseCapture();
 
     void performSpecialKeyCombo(KeyCombo combo);
 
@@ -206,8 +218,6 @@ private:
 
     static
     void sendSteamOverlayKeysUp();
-
-    void cancelSteamOverlayKeyHold();
 
     static
     Uint32 releaseLeftButtonTimerCallback(Uint32 interval, void* param);
@@ -237,7 +247,7 @@ private:
     // Releases the Steam overlay keystroke. Shared by every trigger (gamepad
     // chord, Deckstream plugin) so only one hold is ever in flight.
     SDL_TimerID m_SteamOverlayKeyTimer;
-    QSet<short> m_KeysDown;
+    QSet<uint32_t> m_KeysDown;
     bool m_FakeMouseCaptureActive;
     bool m_KeyboardCaptureActive;
     QString m_OldIgnoreDevices;

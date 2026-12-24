@@ -14,12 +14,11 @@ Item {
 
     function onSessionCreated(appName, session) {
         var component = Qt.createComponent("StreamSegue.qml")
-        var segue = component.createObject(stackView, {
+        stackView.push(component, {
             "appName": appName,
             "session": session,
             "quitAfter": true
         })
-        stackView.push(segue)
     }
 
     function onLaunchFailed(message) {
@@ -34,12 +33,12 @@ Item {
     }
 
     StackView.onActivated: {
-        if (!launcher.isExecuted()) {
-            // See QuitSegue.qml's StackView.onActivated for why this goes
-            // through window.streamActive rather than a direct
-            // toolBar.visible assignment.
-            window.streamActive = true
+        // See QuitSegue.qml's StackView.onActivated for why this goes
+        // through window.streamActive rather than a direct
+        // toolBar.visible assignment.
+        window.streamActive = true
 
+        if (!launcher.isExecuted()) {
             launcher.searchingComputer.connect(onSearchingComputer)
             launcher.searchingApp.connect(onSearchingApp)
             launcher.sessionCreated.connect(onSessionCreated)
@@ -83,9 +82,8 @@ Item {
         property string appName : ""
 
         function quitApp() {
-            var component = Qt.createComponent("QuitSegue.qml")
-            var params = {"appName": appName, "quitRunningAppFn": function() { launcher.quitRunningApp() }}
-            stackView.push(component.createObject(stackView, params))
+            stageLabel.text = qsTranslate("QuitSegue", "Quitting %1...").arg(appName)
+            launcher.quitRunningApp()
         }
 
         onAccepted: quitApp()

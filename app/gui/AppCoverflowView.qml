@@ -10,7 +10,7 @@ import StreamingPreferences 1.0
 import StreamingProfileManager 1.0
 
 Item {
-    property int computerIndex
+    property string computerUuid
     property AppModel appModel : createModel()
     property bool activated
     property bool showHiddenGames
@@ -51,7 +51,7 @@ Item {
     function createModel()
     {
         var model = Qt.createQmlObject('import AppModel 1.0; AppModel {}', coverflowView, '')
-        model.initialize(ComputerManager, computerIndex, showHiddenGames)
+        model.initialize(ComputerManager, computerUuid, showHiddenGames)
         return model
     }
 
@@ -65,12 +65,11 @@ Item {
 
     function launchOrResumeSelectedApp(quitExistingApp)
     {
-        if (!coverList.currentItem) {
+        if (coverflowView.StackView.status !== StackView.Active || !coverList.currentItem) {
             return
         }
 
         var currentAppId = coverList.currentItem.appid
-        var currentAppIndex = coverList.currentIndex
         var currentAppName = coverList.currentItem.appName
 
         var runningId = appModel.getRunningAppId()
@@ -79,7 +78,7 @@ Item {
                 quitAppDialog.appName = appModel.getRunningAppName()
                 quitAppDialog.segueToStream = true
                 quitAppDialog.nextAppName = currentAppName
-                quitAppDialog.nextAppIndex = currentAppIndex
+                quitAppDialog.nextAppId = currentAppId
                 quitAppDialog.nextBoxArtImageUrl = coverList.currentItem.segueBoxArtImageUrl
                 quitAppDialog.open()
             }
@@ -88,16 +87,19 @@ Item {
         }
 
         var component = Qt.createComponent("StreamSegue.qml")
-        var segue = component.createObject(stackView, {
-                                               "appName": currentAppName,
-                                               "session": appModel.createSessionForApp(currentAppIndex),
-                                               "boxArtImageUrl": coverList.currentItem.segueBoxArtImageUrl,
-                                               "isResume": runningId === currentAppId
-                                           })
-        stackView.push(segue)
+        stackView.push(component, {
+                           "appName": currentAppName,
+                           "session": appModel.createSessionForApp(currentAppId),
+                           "boxArtImageUrl": coverList.currentItem.segueBoxArtImageUrl,
+                           "isResume": runningId === currentAppId
+                       })
     }
 
     function doQuitGame() {
+        if (coverflowView.StackView.status !== StackView.Active) {
+            return
+        }
+
         quitAppDialog.appName = appModel.getRunningAppName()
         quitAppDialog.segueToStream = false
         quitAppDialog.open()
@@ -379,13 +381,12 @@ Item {
                 onClicked: {
                     StreamingPreferences.appViewCoverflow = false
                     var component = Qt.createComponent("AppView.qml")
-                    var gridView = component.createObject(stackView, {
-                                                               "objectName": coverflowView.objectName,
-                                                               "computerIndex": computerIndex,
-                                                               "showHiddenGames": showHiddenGames,
-                                                               "showGames": showGames
-                                                           })
-                    stackView.replace(coverflowView, gridView, StackView.Immediate)
+                    stackView.replace(coverflowView, component, {
+                                          "objectName": coverflowView.objectName,
+                                          "computerUuid": computerUuid,
+                                          "showHiddenGames": showHiddenGames,
+                                          "showGames": showGames
+                                      }, StackView.Immediate)
                 }
 
                 Keys.onRightPressed: coverflowProfileButton.forceActiveFocus(Qt.TabFocus)
@@ -907,7 +908,7 @@ Item {
         property string appName : ""
         property bool segueToStream : false
         property string nextAppName: ""
-        property int nextAppIndex: 0
+        property int nextAppId: 0
         property string nextBoxArtImageUrl: ""
         text:qsTr("Are you sure you want to quit %1? Any unsaved progress will be lost.").arg(appName)
         standardButtons: Dialog.Yes | Dialog.No
@@ -916,18 +917,25 @@ Item {
             var component = Qt.createComponent("QuitSegue.qml")
             var params = {"appName": appName, "quitRunningAppFn": function() { appModel.quitRunningApp() }}
             if (segueToStream) {
-                // Store the session and app name if we're going to stream after
-                // successfully quitting the old app.
-                params.nextAppName = nextAppName
-                params.nextSession = appModel.createSessionForApp(nextAppIndex)
-                params.nextBoxArtImageUrl = nextBoxArtImageUrl
+                var nextSession = appModel.createSessionForApp(nextAppId)
+                if (nextSession !== null) {
+                    // Store the session and app name if we're going to stream after
+                    // successfully quitting the old app.
+                    params.nextAppName = nextAppName
+                    params.nextSession = nextSession
+                    params.nextBoxArtImageUrl = nextBoxArtImageUrl
+                }
+                else {
+                    params.nextAppName = null
+                    params.nextSession = null
+                }
             }
             else {
                 params.nextAppName = null
                 params.nextSession = null
             }
 
-            stackView.push(component.createObject(stackView, params))
+            stackView.push(component, params)
         }
 
         onAccepted: quitApp()
