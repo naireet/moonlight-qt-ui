@@ -19,7 +19,7 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
       m_PendingMouseButtonsAllUpOnVideoRegionLeave(false),
       m_PointerRegionLockActive(false),
       m_PointerRegionLockToggledByUser(false),
-      m_SteamOverlayKeyTimer(0),
+      m_KeyChordTimer(0),
       m_FakeMouseCaptureActive(false),
       m_KeyboardCaptureActive(false),
       m_CaptureSystemKeysMode(prefs.captureSysKeysMode),
@@ -240,10 +240,10 @@ SdlInputHandler::~SdlInputHandler()
     SDL_RemoveTimer(m_RightButtonReleaseTimer);
     SDL_RemoveTimer(m_DragTimer);
 
-    // Release Shift+Tab on the host if the session is torn down mid-hold.
+    // Release the key combo on the host if the session is torn down mid-hold.
     // raiseAllKeys() does not cover this: the synthetic keys are never added
     // to m_KeysDown, so nothing else will ever raise them.
-    cancelSteamOverlayKeyHold();
+    cancelKeyChordHold();
 
 #if !SDL_VERSION_ATLEAST(2, 0, 9)
     SDL_QuitSubSystem(SDL_INIT_HAPTIC);

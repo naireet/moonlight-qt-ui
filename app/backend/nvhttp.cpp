@@ -4,6 +4,9 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QScopedPointer>
 #include <QUuid>
 #include <QtNetwork/QNetworkReply>
@@ -502,6 +505,35 @@ NvHTTP::verifyResponseStatus(QString xml)
     }
 
     throw GfeHttpResponseException(-1, "Malformed XML (missing root element)");
+}
+
+bool
+NvHTTP::supportsRuntimeBitrate()
+{
+    QString response = openConnectionToString(m_BaseUrlHttps,
+                                              "api/abr/capabilities",
+                                              nullptr,
+                                              REQUEST_TIMEOUT_MS,
+                                              NvLogLevel::NVLL_NONE);
+
+    // This finds nothing in the XML error that other hosts may answer with
+    return QJsonDocument::fromJson(response.toUtf8()).object()
+            .value("features").toArray().contains(QJsonValue("runtime_bitrate"));
+}
+
+int
+NvHTTP::setRuntimeBitrate(int bitrateKbps)
+{
+    QString response = openConnectionToString(m_BaseUrlHttps,
+                                              "bitrate",
+                                              "bitrate="+QString::number(bitrateKbps),
+                                              REQUEST_TIMEOUT_MS,
+                                              NvLogLevel::NVLL_ERROR);
+
+    // Throws if the request failed
+    verifyResponseStatus(response);
+
+    return getXmlString(response, "bitrate").toInt();
 }
 
 QImage

@@ -192,6 +192,15 @@ public:
     QImage
     getBoxArt(int appId);
 
+    // Whether the host can change the bitrate of a running stream (Vibepollo)
+    bool
+    supportsRuntimeBitrate();
+
+    // Sets the encoder bitrate of our running stream and returns the value
+    // that the host applied
+    int
+    setRuntimeBitrate(int bitrateKbps);
+
     static
     QVector<NvDisplayMode>
     getDisplayModeList(QString serverInfo);

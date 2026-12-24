@@ -197,6 +197,8 @@ SOURCES += \
     streaming/session.cpp \
     streaming/streamreconnector.cpp \
     streaming/streamcontrol.cpp \
+    streaming/runtimebitrate.cpp \
+    streaming/input/keychord.cpp \
     streaming/audio/audio.cpp \
     streaming/audio/renderers/sdlaud.cpp \
     gui/computermodel.cpp \
@@ -239,6 +241,9 @@ HEADERS += \
     streaming/session.h \
     streaming/streamreconnector.h \
     streaming/streamcontrol.h \
+    streaming/runtimebitrate.h \
+    streaming/input/keychord.h \
+    functiontask.h \
     streaming/audio/renderers/renderer.h \
     streaming/audio/renderers/sdl.h \
     gui/computermodel.h \

@@ -2,6 +2,7 @@
 
 #include "settings/streamingpreferences.h"
 #include "backend/computermanager.h"
+#include "keychord.h"
 
 #include "SDL_compat.h"
 
@@ -143,11 +144,14 @@ public:
     void raiseAllKeys();
 
     // Sends a held Shift+Tab to open/close the Steam overlay on the host.
-    // Ignored if a previous keystroke is still being held.
     void sendSteamOverlayKeystroke();
 
-    // Releases Shift+Tab early if a keystroke is still being held
-    void cancelSteamOverlayKeyHold();
+    // Presses the keys on the host in order, holds them long enough to register,
+    // then releases them in reverse. Ignored if a previous combo is still held.
+    void sendKeyChord(const QVector<HostKey>& keys);
+
+    // Releases the combo early if one is still being held
+    void cancelKeyChordHold();
 
     void releaseAllEmulatedMouseButtons();
 
@@ -214,10 +218,7 @@ private:
     Uint32 mouseEmulationTimerCallback(Uint32 interval, void* param);
 
     static
-    Uint32 steamOverlayKeyTimerCallback(Uint32 interval, void* param);
-
-    static
-    void sendSteamOverlayKeysUp();
+    Uint32 keyChordTimerCallback(Uint32 interval, void* param);
 
     static
     Uint32 releaseLeftButtonTimerCallback(Uint32 interval, void* param);
@@ -244,9 +245,8 @@ private:
 
     int m_GamepadMask;
     GamepadState m_GamepadState[MAX_GAMEPADS];
-    // Releases the Steam overlay keystroke. Shared by every trigger (gamepad
-    // chord, Deckstream plugin) so only one hold is ever in flight.
-    SDL_TimerID m_SteamOverlayKeyTimer;
+    // Releases the key combo held by sendKeyChord()
+    SDL_TimerID m_KeyChordTimer;
     QSet<uint32_t> m_KeysDown;
     bool m_FakeMouseCaptureActive;
     bool m_KeyboardCaptureActive;

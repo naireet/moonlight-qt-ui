@@ -2187,6 +2187,15 @@ void Session::exec()
         }
         info.appUuid = m_App.uuid;
         info.appName = GameMode::stripZeroWidth(m_App.name);
+        info.computer = m_Computer;
+        info.bitrateKbps = m_StreamConfig.bitrate;
+
+        // The host reserves this much for audio. The conditions for high
+        // quality audio are those of moonlight-common-c's RtspConnection.c.
+        int channels = CHANNEL_COUNT_FROM_AUDIO_CONFIGURATION(m_StreamConfig.audioConfiguration);
+        bool highQualityAudio = m_StreamConfig.bitrate >= 15000 &&
+                (m_AudioCallbacks.capabilities & CAPABILITY_SLOW_OPUS_DECODER) == 0;
+        info.audioKbps = (highQualityAudio ? 256 : 96) * channels;
 
         uintptr_t generation = ++s_StreamControlGeneration;
         StreamControl::get()->sessionStarted(info, statsVisibleReported, [generation](StreamControl::Command command) {
@@ -2314,6 +2323,14 @@ void Session::exec()
                                 "Steam overlay requested by plugin command");
                     m_InputHandler->sendSteamOverlayKeystroke();
                     break;
+                case StreamControl::CommandSendKeys:
+                {
+                    QVector<HostKey> keys = StreamControl::get()->takeKeys();
+                    if (!keys.isEmpty()) {
+                        m_InputHandler->sendKeyChord(keys);
+                    }
+                    break;
+                }
                 default:
                     break;
                 }
@@ -2611,10 +2628,10 @@ DispatchDeferredCleanup:
     m_InputHandler->raiseAllKeys();
     m_InputHandler->releaseAllEmulatedMouseButtons();
 
-    // The Steam overlay keystroke isn't tracked by raiseAllKeys(). Release it
-    // here since dispatchDeferredCleanup() interrupts the connection before
+    // Synthetic key combos aren't tracked by raiseAllKeys(). Release them here
+    // since dispatchDeferredCleanup() interrupts the connection before
     // destroying the input handler.
-    m_InputHandler->cancelSteamOverlayKeyHold();
+    m_InputHandler->cancelKeyChordHold();
 
     // Propagate state changes from the SDL window back to the Qt window
     //

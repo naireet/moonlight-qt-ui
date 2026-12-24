@@ -2,11 +2,11 @@
 #include "backend/boxartmanager.h"
 #include "backend/gamemode.h"
 #include "backend/nvhttp.h"
+#include "functiontask.h"
 #include "settings/streamingprofilemanager.h"
 
 #include <QCoreApplication>
 #include <QPointer>
-#include <QRunnable>
 #include <QThreadPool>
 
 #include <functional>
@@ -14,21 +14,6 @@
 #define RECONNECT_POLL_INTERVAL_MS 2000
 
 namespace {
-
-// QRunnable::create() needs Qt 5.15, which the Steam Link build lacks
-class FunctionTask : public QRunnable
-{
-public:
-    explicit FunctionTask(std::function<void()> fn) : m_Fn(std::move(fn)) {}
-
-    void run() override
-    {
-        m_Fn();
-    }
-
-private:
-    std::function<void()> m_Fn;
-};
 
 // Same probe as PcMonitorThread::tryPollComputer(), except that it never
 // migrates a legacy host to a server ID. Returns the running game's ID.

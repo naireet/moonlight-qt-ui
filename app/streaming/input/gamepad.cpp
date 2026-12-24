@@ -23,7 +23,7 @@
 // Determines the maximum motion amount before allowing movement
 #define MOUSE_EMULATION_DEADZONE 2
 
-// How long the synthetic Shift+Tab keystroke for the Steam overlay chord is held down.
+// How long synthetic key combos, like Shift+Tab for the Steam overlay, are held down.
 //
 // This must comfortably exceed the host's hotkey sampling interval. Steam's overlay
 // hotkey is detected by gameoverlayrenderer inside the game process, which samples
@@ -31,20 +31,12 @@
 // falls between samples and is missed nearly every time. 80ms spans several frames
 // at any realistic sample rate while staying well short of the typical ~500ms
 // keyboard auto-repeat delay and short enough to be imperceptible.
-#define STEAM_OVERLAY_KEY_HOLD_TIME 80
+#define KEY_CHORD_HOLD_TIME 80
 
 // Haptic capabilities (in addition to those from SDL_HapticQuery())
 #define ML_HAPTIC_GC_RUMBLE         (1U << 16)
 #define ML_HAPTIC_SIMPLE_RUMBLE     (1U << 17)
 #define ML_HAPTIC_GC_TRIGGER_RUMBLE (1U << 18)
-
-// Real Windows VK_* codes used by the Steam overlay chord
-#ifndef VK_TAB
-#define VK_TAB 0x09
-#endif
-#ifndef VK_LSHIFT
-#define VK_LSHIFT 0xA0
-#endif
 
 const int SdlInputHandler::k_ButtonMap[] = {
     A_FLAG, B_FLAG, X_FLAG, Y_FLAG,
@@ -306,87 +298,98 @@ static void updateTriggerAxis(unsigned char& value, unsigned char newValue, bool
     value = newValue;
 }
 
-// Releases the synthetic Shift+Tab keystroke on the host.
-//
-// This is deliberately unconditional and takes no state: the keys are down on the
-// HOST, so they must be raised regardless of whether the controller that triggered
-// the chord still exists or the input handler is being torn down. A stuck Shift on
-// the host would corrupt all subsequent typing there, which is far worse than a
-// redundant key-up event (which the host simply ignores).
-void SdlInputHandler::sendSteamOverlayKeysUp()
-{
-    LiSendKeyboardEvent(0x8000 | VK_TAB, KEY_ACTION_UP, MODIFIER_SHIFT);
-    LiSendKeyboardEvent(0x8000 | VK_LSHIFT, KEY_ACTION_UP, 0);
-}
+// The key combo currently down on the host. This is deliberately not a member of
+// SdlInputHandler: the keys must be raised even if the timer callback races with
+// the input handler being torn down. A stuck modifier on the host would corrupt
+// all subsequent typing there.
+static QMutex s_HeldChordLock;
+static QVector<HostKey> s_HeldChord;
+static uintptr_t s_HeldChordId;
 
-// Cancels an in-flight Steam overlay key hold, releasing the keys on the host.
-//
-// Safe to call when no hold is in flight. If the timer callback has already fired
-// (or is firing concurrently), SDL_RemoveTimer() is a no-op for the stale ID and
-// the only consequence is a duplicate key-up, which is harmless. We never take the
-// opposite risk of skipping the release.
-void SdlInputHandler::cancelSteamOverlayKeyHold()
+static void sendHostKey(const HostKey& key, char action, const QVector<HostKey>& heldKeys)
 {
-    if (m_SteamOverlayKeyTimer == 0) {
-        return;
+    char modifiers = key.extended ? MODIFIER_EXTENDED : 0;
+    for (const HostKey& heldKey : heldKeys) {
+        modifiers |= heldKey.modifier;
     }
-
-    SDL_RemoveTimer(m_SteamOverlayKeyTimer);
-    m_SteamOverlayKeyTimer = 0;
-
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "Releasing Steam overlay keystroke early");
-
-    sendSteamOverlayKeysUp();
+    LiSendKeyboardEvent((short)(0x8000 | key.vkCode), action, modifiers);
 }
 
-Uint32 SdlInputHandler::steamOverlayKeyTimerCallback(Uint32, void *param)
+// The caller must hold s_HeldChordLock
+static void releaseHeldChord()
 {
-    // Clear the timer ID first so a concurrent cancellation path sees the hold as
-    // finished. Note we intentionally don't touch the input handler otherwise:
-    // releasing host keys must not depend on any other state.
-    *reinterpret_cast<SDL_TimerID*>(param) = 0;
+    while (!s_HeldChord.isEmpty()) {
+        HostKey key = s_HeldChord.takeLast();
+        sendHostKey(key, KEY_ACTION_UP, s_HeldChord);
+    }
+}
 
-    sendSteamOverlayKeysUp();
+void SdlInputHandler::cancelKeyChordHold()
+{
+    // This doesn't wait for a callback that is already running
+    SDL_RemoveTimer(m_KeyChordTimer);
+    m_KeyChordTimer = 0;
+
+    QMutexLocker locker(&s_HeldChordLock);
+    if (!s_HeldChord.isEmpty()) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Releasing key combo early");
+        releaseHeldChord();
+    }
+}
+
+Uint32 SdlInputHandler::keyChordTimerCallback(Uint32, void *param)
+{
+    QMutexLocker locker(&s_HeldChordLock);
+
+    // Don't cut a newer combo short if ours was already released early
+    if ((uintptr_t)param == s_HeldChordId) {
+        releaseHeldChord();
+    }
 
     // One-shot
     return 0;
 }
 
-void SdlInputHandler::sendSteamOverlayKeystroke()
+void SdlInputHandler::sendKeyChord(const QVector<HostKey>& keys)
 {
-    // If a hold from a previous trigger is still in flight, ignore this one
-    // rather than restarting or stacking the hold. Ignoring guarantees exactly
-    // one down/up pair per keystroke, which keeps the stuck-key analysis simple
-    // and avoids extending the Shift press into keyboard auto-repeat territory.
-    if (m_SteamOverlayKeyTimer != 0) {
+    QMutexLocker locker(&s_HeldChordLock);
+
+    // Ignoring a combo while another is held guarantees exactly one down/up pair
+    // per key, and avoids extending the press into keyboard auto-repeat territory
+    if (!s_HeldChord.isEmpty()) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "Ignoring Steam overlay request: keystroke still in flight");
+                    "Ignoring key combo: previous one still in flight");
         return;
     }
 
     // Force raise all keys to ensure that none of them interfere with the
-    // keystroke we're going to send
+    // combo we're going to send
     raiseAllKeys();
 
-    // Press Shift+Tab now and release it after STEAM_OVERLAY_KEY_HOLD_TIME.
-    // The host's overlay hotkey detection samples keyboard state, so the keys
-    // must stay down long enough to be observed. These are deliberately not
-    // tracked in m_KeysDown because we own their release explicitly.
-    LiSendKeyboardEvent(0x8000 | VK_LSHIFT, KEY_ACTION_DOWN, MODIFIER_SHIFT);
-    LiSendKeyboardEvent(0x8000 | VK_TAB, KEY_ACTION_DOWN, MODIFIER_SHIFT);
-
-    m_SteamOverlayKeyTimer = SDL_AddTimer(STEAM_OVERLAY_KEY_HOLD_TIME,
-                                          SdlInputHandler::steamOverlayKeyTimerCallback,
-                                          &m_SteamOverlayKeyTimer);
-    if (m_SteamOverlayKeyTimer == 0) {
-        // We couldn't arm the release timer, so release immediately rather
-        // than leave Shift+Tab stuck down on the host
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "SDL_AddTimer() failed for Steam overlay keystroke: %s",
-                     SDL_GetError());
-        sendSteamOverlayKeysUp();
+    // These are deliberately not tracked in m_KeysDown because we own their
+    // release explicitly
+    for (const HostKey& key : keys) {
+        s_HeldChord.append(key);
+        sendHostKey(key, KEY_ACTION_DOWN, s_HeldChord);
     }
+
+    m_KeyChordTimer = SDL_AddTimer(KEY_CHORD_HOLD_TIME,
+                                   SdlInputHandler::keyChordTimerCallback,
+                                   (void*)++s_HeldChordId);
+    if (m_KeyChordTimer == 0) {
+        // We couldn't arm the release timer, so release immediately rather
+        // than leave the keys stuck down on the host
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "SDL_AddTimer() failed for key combo: %s",
+                     SDL_GetError());
+        releaseHeldChord();
+    }
+}
+
+void SdlInputHandler::sendSteamOverlayKeystroke()
+{
+    sendKeyChord(KeyChord::parse({"SHIFT", "TAB"}));
 }
 
 void SdlInputHandler::handleControllerAxisEvent(SDL_ControllerAxisEvent* event)
