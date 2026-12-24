@@ -282,12 +282,14 @@ Item {
         stageSpinner.visible = true
         stageLabel.visible = true
         hintText.visible = true
+
+        // This must come first, or no gamepads are found for the hint
+        SdlGamepadKeyNavigation.enable()
         hintText.text = qsTr("Press %1 to stop reconnecting or %2 to quit the game").arg(
                     SdlGamepadKeyNavigation.getConnectedGamepads() > 0 ? qsTr("B") : qsTr("Esc")).arg(qsTr("Y"))
 
         // Show the Qt window again and take input for B/Y
         window.visible = true
-        SdlGamepadKeyNavigation.enable()
         forceActiveFocus()
         return true
     }
