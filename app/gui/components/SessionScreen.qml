@@ -79,7 +79,6 @@ FocusScope {
             cornerRadius: Theme.radiusLarge
             name: screen.appName
             artUrl: screen.boxArtImageUrl
-            collectorGame: true
         }
 
         Column {

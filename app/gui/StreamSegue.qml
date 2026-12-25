@@ -44,8 +44,24 @@ SessionScreen {
 
     function stageStarting(stage)
     {
-        // Update the spinner text
-        stageText = qsTr("Starting %1").arg(stage)
+        // The exact stage is for the log. moonlight-common-c names them.
+        console.info("Starting " + stage)
+
+        if (/^video/.test(stage)) {
+            stageText = qsTr("Starting the picture")
+        }
+        else if (/^audio/.test(stage)) {
+            stageText = qsTr("Starting the sound")
+        }
+        else if (/^input/.test(stage)) {
+            stageText = qsTr("Connecting the controls")
+        }
+        else if (/^(platform|name)/.test(stage)) {
+            stageText = qsTr("Connecting to the PC")
+        }
+        else {
+            stageText = qsTr("Setting up the stream")
+        }
     }
 
     function stageFailed(stage, errorCode, failingPorts)

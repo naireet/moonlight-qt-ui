@@ -128,7 +128,7 @@ SettingsPane {
 
         SliderRow {
             label: qsTr("Space between tiles")
-            from: 4
+            from: 0
             to: 24
             step: 1
             value: StreamingPreferences.appGridTileGap

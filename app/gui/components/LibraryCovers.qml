@@ -44,6 +44,10 @@ FocusScope {
         readonly property real coverHeight: Math.min(Theme.px(480), height - Theme.s5 * 2)
         readonly property real coverWidth: Math.round(coverHeight * 3 / 4)
         readonly property real center: width / 2
+        // How far apart two covers are along the path. With only a few games
+        // the path gets shorter, so they stay as close as they are with many.
+        readonly property real spacing: Math.min(0.45, 1 / Math.max(1, Math.min(count, pathItemCount)))
+        readonly property real reach: coverWidth * (0.9 + 0.58 * (0.5 - spacing) / spacing)
 
         anchors.top: parent.top
         anchors.bottom: title.top
@@ -75,13 +79,13 @@ FocusScope {
         onCurrentItemChanged: noteSelection()
 
         path: Path {
-            startX: covers.center - covers.coverWidth * 2.35
+            startX: covers.center - covers.reach
             startY: covers.height / 2
             PathAttribute { name: "size"; value: 0.5 }
             PathAttribute { name: "shade"; value: 0.75 }
             PathAttribute { name: "layer"; value: 0 }
             PathLine { x: covers.center - covers.coverWidth * 0.9; relativeY: 0 }
-            PathPercent { value: 0.357 }
+            PathPercent { value: 0.5 - covers.spacing }
             PathAttribute { name: "size"; value: 0.66 }
             PathAttribute { name: "shade"; value: 0.45 }
             PathAttribute { name: "layer"; value: 5 }
@@ -91,11 +95,11 @@ FocusScope {
             PathAttribute { name: "shade"; value: 0 }
             PathAttribute { name: "layer"; value: 10 }
             PathLine { x: covers.center + covers.coverWidth * 0.9; relativeY: 0 }
-            PathPercent { value: 0.643 }
+            PathPercent { value: 0.5 + covers.spacing }
             PathAttribute { name: "size"; value: 0.66 }
             PathAttribute { name: "shade"; value: 0.45 }
             PathAttribute { name: "layer"; value: 5 }
-            PathLine { x: covers.center + covers.coverWidth * 2.35; relativeY: 0 }
+            PathLine { x: covers.center + covers.reach; relativeY: 0 }
             PathPercent { value: 1 }
             PathAttribute { name: "size"; value: 0.5 }
             PathAttribute { name: "shade"; value: 0.75 }

@@ -10,6 +10,7 @@
         <file>gui/components/ButtonGlyph.qml</file>
         <file>gui/components/ButtonRow.qml</file>
         <file>gui/components/ChoiceRow.qml</file>
+        <file>gui/components/EdgeFade.qml</file>
         <file>gui/components/FocusRing.qml</file>
         <file>gui/components/GameTile.qml</file>
         <file>gui/components/GameTitle.qml</file>

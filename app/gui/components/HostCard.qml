@@ -62,11 +62,12 @@ Rectangle {
             Repeater {
                 model: Math.min(card.covers.length, card.coverCount)
 
-                Image {
+                GameTile {
                     width: card.coverWidth
                     height: art.height
-                    asynchronous: true
-                    source: window.tileUrl(card.covers[index], width, height, Theme.radiusSmall, true)
+                    cornerRadius: Theme.radiusSmall
+                    name: card.covers[index].name
+                    artUrl: card.covers[index].boxArt
                 }
             }
         }

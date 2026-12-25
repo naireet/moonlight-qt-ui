@@ -23,8 +23,19 @@ Item {
     // Darkens the tile, from 0 to 1
     property real shade: 0
 
+    readonly property int ringSpace: Theme.focusGap + Theme.focusWidth
+
     readonly property bool hasArt: art.status === Image.Ready && art.implicitWidth > 1
     readonly property bool noArt: artUrl === "" || art.status === Image.Error || art.status === Image.Ready && art.implicitWidth <= 1
+
+    // Sets the focus ring off from the tiles around it, however close they are
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -tile.ringSpace - Theme.focusGap
+        radius: tile.cornerRadius - anchors.margins
+        color: Theme.canvas
+        visible: tile.focused && Theme.showFocus
+    }
 
     Rectangle {
         anchors.fill: parent

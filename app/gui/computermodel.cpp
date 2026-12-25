@@ -1,19 +1,22 @@
 #include "computermodel.h"
+#include "uiimageprovider.h"
 #include "backend/boxartmanager.h"
 #include "backend/gamemode.h"
 
 #include <algorithm>
 #include <utility>
 
+#include <QImageReader>
 #include <QRunnable>
 #include <QThreadPool>
 
-// How many covers the host page can show for one PC
+// How many games the host page can show for one PC
 #define MAX_COVERS 5
 
-// Cached box art to picture a PC with: the running game, then favorites, then
-// the rest by name. The caller must hold the computer's lock.
-static QStringList getCovers(NvComputer* computer)
+// The games to picture a PC with, as {name, boxArt}: the running one, then
+// favorites, then the rest by name. Those without cached art only fill up what
+// is left. The caller must hold the computer's lock.
+static QVariantList getCovers(NvComputer* computer)
 {
     QVector<NvApp> apps = computer->appList;
     std::stable_sort(apps.begin(), apps.end(), [computer](const NvApp& a, const NvApp& b) {
@@ -32,7 +35,7 @@ static QStringList getCovers(NvComputer* computer)
         return a.name.toLower() < b.name.toLower();
     });
 
-    QStringList covers;
+    QVariantList covers, plain;
     for (const NvApp& app : std::as_const(apps)) {
         if (covers.size() == MAX_COVERS) {
             break;
@@ -41,9 +44,17 @@ static QStringList getCovers(NvComputer* computer)
             continue;
         }
         QString path = BoxArtManager::getCachedBoxArtPath(computer, app.id);
-        if (!path.isEmpty()) {
-            covers.append(QUrl::fromLocalFile(path).toString());
+        bool hasArt = !path.isEmpty() && !ArtProvider::isPlaceholder(QImageReader(path).size());
+        QVariantMap cover = { { "name", app.name }, { "boxArt", hasArt ? QUrl::fromLocalFile(path).toString() : QString() } };
+        if (hasArt) {
+            covers.append(cover);
         }
+        else {
+            plain.append(cover);
+        }
+    }
+    while (covers.size() < MAX_COVERS && !plain.isEmpty()) {
+        covers.append(plain.takeFirst());
     }
 
     return covers;

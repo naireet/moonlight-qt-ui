@@ -38,7 +38,7 @@ NavScope {
 
     readonly property var hints: {
         if (moving) {
-            return [{action: "adjust", text: qsTr("Move")}, {action: "back", text: qsTr("Cancel")}, {action: "accept", text: qsTr("Drop")}]
+            return [{action: "arrows", text: qsTr("Move")}, {action: "back", text: qsTr("Cancel")}, {action: "accept", text: qsTr("Drop")}]
         }
         var hints = [{action: "settings", text: qsTr("Settings"), start: true},
                      {action: "profile", text: qsTr("Profile"), start: true},
@@ -270,6 +270,22 @@ NavScope {
         }
     }
 
+    // Up and down go to the row above or below, if there are favorites there
+    function moveRow(direction) {
+        var favorites = 0
+        while (appModel.get(favorites).favorite) {
+            favorites++
+        }
+        var from = appModel.indexOfApp(movingAppId)
+        var to = from + direction * view.columns
+        if (direction > 0 && Math.floor(from / view.columns) < Math.floor((favorites - 1) / view.columns)) {
+            to = Math.min(to, favorites - 1)
+        }
+        if (to >= 0 && to < favorites) {
+            moveBy(to - from)
+        }
+    }
+
     function moveBy(steps) {
         for (var i = 0; i < Math.abs(steps); i++) {
             appModel.moveFavorite(appModel.indexOfApp(movingAppId), steps < 0 ? -1 : 1)
@@ -320,10 +336,10 @@ NavScope {
                 moveBy(1)
                 break
             case Qt.Key_Up:
-                moveBy(-view.columns)
+                moveRow(-1)
                 break
             case Qt.Key_Down:
-                moveBy(view.columns)
+                moveRow(1)
                 break
             case Qt.Key_Return:
             case Qt.Key_Enter:
@@ -403,6 +419,7 @@ NavScope {
 
     PageHeader {
         id: header
+        z: 1
         width: parent.width
         title: page.hostName
 
@@ -425,7 +442,10 @@ NavScope {
 
     Component {
         id: grid
-        LibraryGrid { library: page }
+        LibraryGrid {
+            library: page
+            headerHeight: header.height
+        }
     }
 
     Component {

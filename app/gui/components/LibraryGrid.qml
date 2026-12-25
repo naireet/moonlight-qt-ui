@@ -10,6 +10,8 @@ FocusScope {
     id: root
 
     property var library
+    // How far the page header above covers us
+    property int headerHeight: 0
 
     focus: true
 
@@ -57,7 +59,7 @@ FocusScope {
     }
 
     function turnPage(direction) {
-        var rows = Math.max(1, Math.floor(grid.height / grid.cellHeight))
+        var rows = Math.max(1, Math.floor((grid.height - grid.topEdge - grid.bottomEdge) / grid.cellHeight))
         var index = grid.currentIndex + direction * rows * columns
         if (index < 0) {
             index = grid.currentIndex % columns
@@ -68,8 +70,10 @@ FocusScope {
         select(index)
     }
 
+    // Above the wall and its faded edges
     GameTitle {
         id: title
+        z: 1
         x: Theme.margin
         width: parent.width - Theme.margin * 2
         tile: grid.currentItem
@@ -84,16 +88,18 @@ FocusScope {
                                                               (Theme.px(200) * StreamingPreferences.appGridTileScale / 100 + gap)))
         readonly property int tileWidth: Math.floor((root.width - Theme.margin * 2 - (columns - 1) * gap) / columns)
         // Room for the focus ring and the slight growth of the tile in focus
-        readonly property int edge: Theme.px(14)
+        readonly property int edge: Theme.px(24)
 
-        anchors.top: title.bottom
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: Theme.showFocus ? Theme.hintHeight : 0
-        width: parent.width
+        // The wall runs on under the header and the button hints, where the
+        // backdrop on top takes it out of sight
+        readonly property int topEdge: root.headerHeight + title.height + edge
+        readonly property int bottomEdge: (Theme.showFocus ? Theme.hintHeight : 0) + edge
+
+        anchors.fill: parent
+        anchors.topMargin: -root.headerHeight
         leftMargin: Theme.margin
-        topMargin: edge
-        bottomMargin: edge
-        clip: true
+        topMargin: topEdge
+        bottomMargin: bottomEdge
         focus: true
         cellWidth: tileWidth + gap
         cellHeight: Math.round(tileWidth * 4 / 3) + gap
@@ -102,8 +108,8 @@ FocusScope {
         keyNavigationEnabled: false
         highlightMoveDuration: Theme.normal
         highlightRangeMode: GridView.ApplyRange
-        preferredHighlightBegin: Math.min(cellHeight * 0.3, height - cellHeight - edge)
-        preferredHighlightEnd: Math.max(height - cellHeight * 0.3, preferredHighlightBegin + cellHeight)
+        preferredHighlightBegin: topEdge + Math.min(cellHeight * 0.3, Math.max(0, height - topEdge - bottomEdge - cellHeight) / 2)
+        preferredHighlightEnd: Math.max(height - bottomEdge - cellHeight * 0.3, preferredHighlightBegin + cellHeight)
 
         model: root.library.appModel
 
@@ -119,7 +125,10 @@ FocusScope {
 
         Component.onCompleted: {
             currentIndex = root.library.initialIndex()
-            positionViewAtIndex(currentIndex, GridView.Contain)
+            // Not positionViewAtIndex(), which knows nothing of the covered edges
+            var row = Math.floor(currentIndex / columns)
+            var lowest = Math.max(-topEdge, contentHeight - height + bottomEdge)
+            contentY = row === 0 ? -topEdge : Math.min(lowest, row * cellHeight - preferredHighlightBegin)
             ready = true
             noteSelection()
         }
@@ -182,6 +191,20 @@ FocusScope {
             }
         }
 
-        ScrollBar.vertical: SlimScrollBar {}
+        ScrollBar.vertical: SlimScrollBar {
+            topPadding: grid.topEdge
+            bottomPadding: grid.bottomEdge
+        }
+    }
+
+    Backdrop {
+        anchors.fill: grid
+        kind: root.library.backdrop
+        artUrl: root.library.backdropArt
+        edges: true
+        topSolid: grid.topEdge - grid.edge - Theme.s3
+        topFade: Theme.s5
+        bottomSolid: Theme.showFocus ? Theme.hintHeight - Theme.s3 : 0
+        bottomFade: Theme.showFocus ? Theme.px(36) : 0
     }
 }

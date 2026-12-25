@@ -216,4 +216,19 @@ NavScope {
         focus: true
         source: "qrc:/gui/settings/" + page.sections[page.sectionIndex].file
     }
+
+    EdgeFade {
+        anchors.top: pane.top
+        anchors.left: pane.left
+        anchors.right: pane.right
+        atTop: true
+        shown: pane.item !== null && !pane.item.atYBeginning
+    }
+
+    EdgeFade {
+        anchors.bottom: pane.bottom
+        anchors.left: pane.left
+        anchors.right: pane.right
+        shown: pane.item !== null && !pane.item.atYEnd
+    }
 }

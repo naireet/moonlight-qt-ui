@@ -21,7 +21,7 @@ Item {
         }
         var facts = []
         if (library.moving) {
-            return [qsTr("Move it with the arrows, then drop it")]
+            return [qsTr("Moving")]
         }
         if (tile.running) {
             facts.push(qsTr("Running"))

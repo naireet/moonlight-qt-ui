@@ -23,8 +23,9 @@ Layer {
     // A text field appears when this is set: {value, placeholder, digits,
     // accept(text), valid(text)}
     property var field: null
+    readonly property alias typedText: entry.text
     readonly property bool usesKeypad: field !== null && Theme.inputMode === "pad"
-    readonly property bool fieldValid: field === null || (field.valid ? field.valid(entry.text) : entry.text.trim() !== "")
+    readonly property bool fieldValid: field === null || (field.valid ? field.valid(typedText) : typedText.trim() !== "")
 
     hints: usesKeypad ? [{action: "accept", text: qsTr("Type")}, {action: "options", text: qsTr("Delete")},
                          {action: "settings", text: qsTr("Done")}, {action: "back", text: backText}]
@@ -41,7 +42,7 @@ Layer {
 
     function submit() {
         if (field && fieldValid) {
-            var value = entry.text.trim()
+            var value = typedText.trim()
             finished()
             field.accept(value)
         }

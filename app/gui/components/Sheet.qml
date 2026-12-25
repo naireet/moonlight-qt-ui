@@ -23,6 +23,7 @@ Layer {
     readonly property var level: levels.length > 0 ? levels[levels.length - 1] : null
     readonly property var currentEntries: level ? level.entries : entries
     readonly property bool dropdown: anchorItem !== null
+    readonly property alias currentIndex: list.currentIndex
 
     // A dropdown doesn't need the page dimmed, you know where it came from
     dim: !dropdown
@@ -175,7 +176,7 @@ Layer {
                 height: Theme.px(96)
                 visible: implicitWidth > 1
                 asynchronous: true
-                source: window.tileUrl(sheet.artUrl, width, height, Theme.radiusSmall, true)
+                source: window.tileUrl(sheet.artUrl, width, height, Theme.radiusSmall, false)
             }
 
             Column {
@@ -233,6 +234,23 @@ Layer {
                 onPointed: list.currentIndex = index
                 onChosen: sheet.choose(index)
             }
+        }
+
+        EdgeFade {
+            anchors.top: list.top
+            x: panel.border.width
+            width: parent.width - x * 2
+            atTop: true
+            base: panel.color
+            shown: !sheet.dropdown && !list.atYBeginning
+        }
+
+        EdgeFade {
+            anchors.bottom: list.bottom
+            x: panel.border.width
+            width: parent.width - x * 2
+            base: panel.color
+            shown: !sheet.dropdown && !list.atYEnd
         }
     }
 }

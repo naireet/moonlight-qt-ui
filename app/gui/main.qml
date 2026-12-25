@@ -337,13 +337,13 @@ ApplicationWindow {
 
     Shortcut {
         enabled: window.navigationEnabled && overlay.topLayer === null
-        sequence: StandardKey.Preferences
+        sequences: [StandardKey.Preferences]
         onActivated: openSettings()
     }
 
     Shortcut {
         enabled: window.navigationEnabled && SystemProperties.hasBrowser
-        sequence: StandardKey.HelpContents
+        sequences: [StandardKey.HelpContents]
         onActivated: openUrl("https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide")
     }
 

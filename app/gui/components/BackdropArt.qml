@@ -11,28 +11,42 @@ Image {
     property bool instant: false
     property bool current: false
     property bool waiting: false
-    readonly property bool showing: current && status === Image.Ready && implicitWidth > 1
+    readonly property bool usable: status === Image.Ready && implicitWidth > 1
 
     function trySwap() {
         if (waiting && status === Image.Ready) {
             waiting = false
             z = other.z + 1
+            opacity = 0
             current = true
-            other.current = false
+            fade.stop()
+            if (instant || !Theme.motion) {
+                finish()
+            }
+            else {
+                fade.start()
+            }
         }
+    }
+
+    function finish() {
+        opacity = 1
+        other.current = false
     }
 
     anchors.fill: parent
     asynchronous: true
-    fillMode: Image.PreserveAspectCrop
     onStatusChanged: trySwap()
+    visible: shown && usable && current
 
-    // The old image stays opaque below until the new one covers it
-    opacity: shown && showing ? 1 : 0
-    visible: opacity > 0
-
-    Behavior on opacity {
-        enabled: !art.instant
-        NumberAnimation { duration: Theme.slow }
+    // The old image stays below until this one covers it
+    NumberAnimation {
+        id: fade
+        target: art
+        property: "opacity"
+        from: 0
+        to: 1
+        duration: Theme.slow
+        onFinished: art.finish()
     }
 }

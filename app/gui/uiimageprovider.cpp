@@ -98,9 +98,7 @@ QImage readArt(const QString& encodedUrl, bool collectorGame)
     QImageReader reader(url.toLocalFile());
     QSize size = reader.size();
 
-    // These are the sizes of GeForce Experience's placeholder images. Official
-    // art for collector games can have the same size, so let those through.
-    if (!collectorGame && (size == QSize(130, 180) || size == QSize(628, 888) || size == QSize(200, 266))) {
+    if (!collectorGame && ArtProvider::isPlaceholder(size)) {
         return QImage();
     }
 
@@ -114,29 +112,6 @@ QImage cover(const QImage& source, const QSize& size)
     QImage image = source.scaled(scaled, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     return image.copy((scaled.width() - size.width()) / 2, (scaled.height() - size.height()) / 2,
                       size.width(), size.height());
-}
-
-QImage makeTile(const QStringList& parts)
-{
-    QSize size(parts[1].toInt(), parts[2].toInt());
-    qreal radius = parts[3].toDouble();
-    if (size.isEmpty() || size.width() > 4096 || size.height() > 4096) {
-        return noArt();
-    }
-
-    QImage art = readArt(parts[5], parts[4] == "1");
-    if (art.isNull()) {
-        return noArt();
-    }
-
-    QImage tile(size, QImage::Format_ARGB32_Premultiplied);
-    tile.fill(Qt::transparent);
-    QPainter painter(&tile);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QBrush(cover(art, size)));
-    painter.drawRoundedRect(QRectF(QPointF(0, 0), size), radius, radius);
-    return tile;
 }
 
 void boxBlur(QVector<Rgb>& pixels, int width, int height, int radius, bool horizontal)
@@ -164,6 +139,126 @@ void boxBlur(QVector<Rgb>& pixels, int width, int height, int radius, bool horiz
     }
 }
 
+// Covers the size and blurs until no detail is left
+QVector<Rgb> blurred(const QImage& art, int width, int height, int radius)
+{
+    // Transparent art is blurred on the canvas color
+    QImage small(width, height, QImage::Format_RGB32);
+    small.fill(qRgb(CANVAS_R, CANVAS_G, CANVAS_B));
+    {
+        QPainter painter(&small);
+        painter.drawImage(0, 0, cover(art, QSize(width, height)));
+    }
+
+    QVector<Rgb> pixels(width * height);
+    for (int y = 0; y < height; y++) {
+        const QRgb* line = reinterpret_cast<const QRgb*>(small.constScanLine(y));
+        for (int x = 0; x < width; x++) {
+            pixels[y * width + x] = { float(qRed(line[x])), float(qGreen(line[x])), float(qBlue(line[x])) };
+        }
+    }
+    for (int pass = 0; pass < 3; pass++) {
+        boxBlur(pixels, width, height, radius, true);
+        boxBlur(pixels, width, height, radius, false);
+    }
+    return pixels;
+}
+
+// A small dark blurred copy in the shape of a tile
+QImage blurredCopy(const QImage& art)
+{
+    const int width = 48, height = 64;
+    const QVector<Rgb> pixels = blurred(art, width, height, 5);
+    QImage image(width, height, QImage::Format_RGB32);
+    for (int y = 0; y < height; y++) {
+        QRgb* line = reinterpret_cast<QRgb*>(image.scanLine(y));
+        for (int x = 0; x < width; x++) {
+            const Rgb& p = pixels[y * width + x];
+            line[x] = qRgb(toByte(p.r * 0.6f), toByte(p.g * 0.6f), toByte(p.b * 0.6f));
+        }
+    }
+    return image;
+}
+
+QImage makeTile(const QStringList& parts)
+{
+    QSize size(parts[1].toInt(), parts[2].toInt());
+    qreal radius = parts[3].toDouble();
+    if (size.isEmpty() || size.width() > 4096 || size.height() > 4096) {
+        return noArt();
+    }
+
+    QImage art = readArt(parts[5], parts[4] == "1");
+    if (art.isNull()) {
+        return noArt();
+    }
+
+    // Cropping suits art that is roughly the right shape. Banners, squares and
+    // logos would lose too much, so those are shown whole on a blurred copy.
+    QImage face;
+    const qreal shape = (qreal(art.width()) / art.height()) / (qreal(size.width()) / size.height());
+    if (shape < 1.25 && shape > 0.8) {
+        face = QImage(size, QImage::Format_RGB32);
+        face.fill(qRgb(CANVAS_R, CANVAS_G, CANVAS_B));
+        QPainter(&face).drawImage(0, 0, cover(art, size));
+    }
+    else {
+        face = blurredCopy(art).scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        QImage whole = art.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        QPainter facePainter(&face);
+        facePainter.drawImage((size.width() - whole.width()) / 2, (size.height() - whole.height()) / 2, whole);
+    }
+
+    QImage tile(size, QImage::Format_ARGB32_Premultiplied);
+    tile.fill(Qt::transparent);
+    QPainter painter(&tile);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QBrush(face));
+    painter.drawRoundedRect(QRectF(QPointF(0, 0), size), radius, radius);
+    return tile;
+}
+
+// Makes the middle of a backdrop transparent, see ArtProvider
+QImage withEdges(const QImage& image, const QString& edges)
+{
+    const QStringList lengths = edges.split(',');
+    if (lengths.size() != 4) {
+        return image;
+    }
+
+    const float topSolid = lengths[0].toInt(), topFade = qMax(1, lengths[1].toInt());
+    const float bottomSolid = lengths[2].toInt(), bottomFade = qMax(1, lengths[3].toInt());
+
+    QImage result = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < result.height(); y++) {
+        const float top = 1.0f - (y + 0.5f - topSolid) / topFade;
+        const float bottom = 1.0f - (result.height() - y - 0.5f - bottomSolid) / bottomFade;
+        const float linear = qBound(0.0f, qMax(top, bottom), 1.0f);
+        const float alpha = linear * linear * (3 - 2 * linear);
+        if (alpha >= 1) {
+            continue;
+        }
+        QRgb* line = reinterpret_cast<QRgb*>(result.scanLine(y));
+        for (int x = 0; x < result.width(); x++) {
+            line[x] = qPremultiply(qRgba(qRed(line[x]), qGreen(line[x]), qBlue(line[x]), toByte(alpha * 255)));
+        }
+    }
+    return result;
+}
+
+QImage makePlain(const QStringList& parts)
+{
+    QSize size(parts[1].toInt(), parts[2].toInt());
+    if (size.isEmpty() || size.width() > 4096 || size.height() > 4096) {
+        return noArt();
+    }
+
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(qRgb(CANVAS_R, CANVAS_G, CANVAS_B));
+    return withEdges(image, parts[3]);
+}
+
 QImage makeBackdrop(const QStringList& parts)
 {
     QSize size(parts[1].toInt(), parts[2].toInt());
@@ -171,7 +266,7 @@ QImage makeBackdrop(const QStringList& parts)
         return noArt();
     }
 
-    QImage art = readArt(parts[3], true);
+    QImage art = readArt(parts[4], false);
     if (art.isNull() || art.width() < 16) {
         return noArt();
     }
@@ -179,19 +274,8 @@ QImage makeBackdrop(const QStringList& parts)
     // Blur a small copy. The result has no detail left, so scaling it back
     // up afterwards can't be seen.
     const int w = 96, h = 60;
-    QImage small = cover(art, QSize(w, h)).convertToFormat(QImage::Format_RGB32);
-    QVector<Rgb> pixels(w * h);
+    QVector<Rgb> pixels = blurred(art, w, h, 9);
     float peak = 0;
-    for (int y = 0; y < h; y++) {
-        const QRgb* line = reinterpret_cast<const QRgb*>(small.constScanLine(y));
-        for (int x = 0; x < w; x++) {
-            pixels[y * w + x] = { float(qRed(line[x])), float(qGreen(line[x])), float(qBlue(line[x])) };
-        }
-    }
-    for (int pass = 0; pass < 3; pass++) {
-        boxBlur(pixels, w, h, 9, true);
-        boxBlur(pixels, w, h, 9, false);
-    }
     for (Rgb& p : pixels) {
         // Push the colors a little further apart, since blurring dulls them
         float luma = p.r * 0.2126f + p.g * 0.7152f + p.b * 0.0722f;
@@ -226,7 +310,7 @@ QImage makeBackdrop(const QStringList& parts)
                            toByte(CANVAS_B + fade * (top[x0].b * w00 + top[x0 + 1].b * w10 + bottom[x0].b * w01 + bottom[x0 + 1].b * w11) + noise));
         }
     }
-    return image;
+    return withEdges(image, parts[3]);
 }
 
 struct Glow {
@@ -297,10 +381,33 @@ QImage makeAurora(const QStringList& parts)
     return image;
 }
 
+// Both layers as they are laid out at rest in Backdrop.qml
+QImage makeColors(const QStringList& parts)
+{
+    QSize size(parts[1].toInt(), parts[2].toInt());
+    QStringList layer = { "aurora", "back", parts[1], parts[2] };
+    QImage back = makeAurora(layer);
+    layer[1] = "front";
+    QImage front = makeAurora(layer);
+    if (back.width() <= 1) {
+        return noArt();
+    }
+
+    QImage image(size, QImage::Format_RGB32);
+    {
+        const qreal w = size.width(), h = size.height();
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(QRectF(-w * 0.1, -h * 0.1, w * 1.2, h * 1.2), back);
+        painter.drawImage(QRectF(-w * 0.15, -h * 0.1, w * 1.3, h * 1.2), front);
+    }
+    return withEdges(image, parts[3]);
+}
+
 QImage makeImage(const QString& id)
 {
     static QMutex s_Lock;
-    static QCache<QString, QImage> s_Cache(64 * 1024);
+    static QCache<QString, QImage> s_Cache(96 * 1024);
 
     {
         QMutexLocker lock(&s_Lock);
@@ -314,8 +421,14 @@ QImage makeImage(const QString& id)
     if (parts.size() == 6 && parts[0] == "tile") {
         image = makeTile(parts);
     }
-    else if (parts.size() == 4 && parts[0] == "backdrop") {
+    else if (parts.size() == 5 && parts[0] == "backdrop") {
         image = makeBackdrop(parts);
+    }
+    else if (parts.size() == 5 && parts[0] == "colors") {
+        image = makeColors(parts);
+    }
+    else if (parts.size() == 5 && parts[0] == "plain") {
+        image = makePlain(parts);
     }
     else if (parts.size() == 4 && parts[0] == "aurora") {
         image = makeAurora(parts);
@@ -358,6 +471,11 @@ private:
     QImage m_Image;
 };
 
+}
+
+bool ArtProvider::isPlaceholder(const QSize& size)
+{
+    return size == QSize(130, 180) || size == QSize(628, 888) || size == QSize(200, 266);
 }
 
 ArtProvider::ArtProvider()

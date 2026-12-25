@@ -5,7 +5,7 @@ import StreamingPreferences 1.0
 import Theme 1.0
 
 // The button or key for an action, drawn the way it is printed on the pad:
-// accept, back, options, profile, settings, view, pages or adjust
+// accept, back, options, profile, settings, view, pages or arrows
 Row {
     id: glyph
 
@@ -34,14 +34,14 @@ Row {
             case "settings": return [qsTr("S")]
             case "view": return [qsTr("V")]
             case "pages": return [qsTr("PgUp"), qsTr("PgDn")]
-            default: return ["←", "→"]
+            default: return ["←", "↑", "↓", "→"]
             }
         }
         switch (action) {
         case "settings": return ["icon:menu"]
         case "view": return ["icon:copy"]
         case "pages": return SdlGamepadKeyNavigation.padStyle === "playstation" ? ["L1", "R1"] : ["LB", "RB"]
-        case "adjust": return ["←", "→"]
+        case "arrows": return ["icon:dpad"]
         }
         switch (SdlGamepadKeyNavigation.padStyle) {
         case "playstation": return ["icon:" + ["cross", "circle", "square", "triangle"][position]]

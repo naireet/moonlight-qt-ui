@@ -17,11 +17,10 @@ Item {
 
     implicitHeight: entry.heading ? Theme.px(44) : Math.max(Theme.px(56), texts.height + Theme.s4)
 
-    // Leaves room at the sides for the focus ring, which the list would cut off
     Item {
         anchors.fill: parent
-        anchors.leftMargin: Theme.s3
-        anchors.rightMargin: Theme.s3
+        anchors.leftMargin: Theme.s4
+        anchors.rightMargin: Theme.s4
 
         Label {
             visible: !!row.entry.heading
@@ -42,6 +41,9 @@ Item {
             color: row.current && Theme.showFocus || mouse.containsMouse && Theme.showHover && row.usable ? Theme.control : "transparent"
 
             FocusRing {
+                // Inside the row, so it keeps clear of the panel's edges
+                anchors.margins: 0
+                radius: Theme.radius
                 active: row.current
             }
         }
