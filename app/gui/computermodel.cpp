@@ -1,8 +1,53 @@
 #include "computermodel.h"
+#include "backend/boxartmanager.h"
 #include "backend/gamemode.h"
+
+#include <algorithm>
+#include <utility>
 
 #include <QRunnable>
 #include <QThreadPool>
+
+// How many covers the host page can show for one PC
+#define MAX_COVERS 5
+
+// Cached box art to picture a PC with: the running game, then favorites, then
+// the rest by name. The caller must hold the computer's lock.
+static QStringList getCovers(NvComputer* computer)
+{
+    QVector<NvApp> apps = computer->appList;
+    std::stable_sort(apps.begin(), apps.end(), [computer](const NvApp& a, const NvApp& b) {
+        bool aRunning = a.id == computer->currentGameId;
+        bool bRunning = b.id == computer->currentGameId;
+        if (aRunning != bRunning) {
+            return aRunning;
+        }
+        if (a.favorite != b.favorite) {
+            return a.favorite;
+        }
+        if (a.favorite && a.favoriteOrder != b.favoriteOrder) {
+            // Favorites that were never moved have no order yet and go last
+            return a.favoriteOrder >= 0 && (b.favoriteOrder < 0 || a.favoriteOrder < b.favoriteOrder);
+        }
+        return a.name.toLower() < b.name.toLower();
+    });
+
+    QStringList covers;
+    for (const NvApp& app : std::as_const(apps)) {
+        if (covers.size() == MAX_COVERS) {
+            break;
+        }
+        if (app.hidden) {
+            continue;
+        }
+        QString path = BoxArtManager::getCachedBoxArtPath(computer, app.id);
+        if (!path.isEmpty()) {
+            covers.append(QUrl::fromLocalFile(path).toString());
+        }
+    }
+
+    return covers;
+}
 
 ComputerModel::ComputerModel(QObject* object)
     : QAbstractListModel(object) {}
@@ -86,6 +131,15 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
     }
     case UuidRole:
         return computer->uuid;
+    case RunningAppRole:
+        for (const NvApp& app : std::as_const(computer->appList)) {
+            if (computer->currentGameId != 0 && app.id == computer->currentGameId) {
+                return app.name;
+            }
+        }
+        return QString();
+    case CoversRole:
+        return getCovers(computer.data());
     default:
         return QVariant();
     }
@@ -115,6 +169,8 @@ QHash<int, QByteArray> ComputerModel::roleNames() const
     names[ServerSupportedRole] = "serverSupported";
     names[DetailsRole] = "details";
     names[UuidRole] = "uuid";
+    names[RunningAppRole] = "runningApp";
+    names[CoversRole] = "covers";
 
     return names;
 }
@@ -137,6 +193,14 @@ Session* ComputerModel::createSessionForCurrentGame(int computerIndex)
     // We have a current running app but it's not in our app list
     Q_ASSERT(false);
     return nullptr;
+}
+
+void ComputerModel::refreshCovers()
+{
+    if (!m_Computers.isEmpty()) {
+        emit dataChanged(createIndex(0, 0), createIndex(m_Computers.count() - 1, 0),
+                         QVector<int>() << CoversRole);
+    }
 }
 
 void ComputerModel::deleteComputer(QString uuid)

@@ -1,27 +1,31 @@
-import QtQuick 2.0
-import QtQuick.Controls 2.2
+import QtQuick 2.15
+import QtQuick.Controls 2.15
 
 import ComputerManager 1.0
 import Session 1.0
 
-Item {
-    property string appName
+import "components"
+
+SessionScreen {
     property var quitRunningAppFn
     property Session nextSession : null
     property string nextAppName : ""
     property string nextBoxArtImageUrl : ""
 
-    property string stageText : qsTr("Quitting %1...").arg(appName)
+    stageText: qsTr("Quitting the game")
+    // The PC finishes quitting by itself, so there is no need to wait for it
+    cancelText: nextSession !== null ? qsTr("Don't start the next game") : qsTr("Back to the library")
 
     function quitAppCompleted(error)
     {
         // Display a failed dialog if we got an error, and wait for it to close before popping
         if (error !== undefined) {
             nextSession = null
-            stageSpinner.visible = false
-            errorDialog.text = error
-            errorDialog.open()
+            busy = false
             console.error(error)
+            window.showError(qsTr("Couldn't quit %1").arg(appName), error, "", function() {
+                stackView.pop(StackView.Immediate)
+            })
             return
         }
 
@@ -29,24 +33,25 @@ Item {
         if (nextSession !== null) {
             var sessionToStart = nextSession
             nextSession = null
-            var component = Qt.createComponent("StreamSegue.qml")
-            stackView.replace(component, {"appName": nextAppName, "session": sessionToStart, "boxArtImageUrl": nextBoxArtImageUrl})
+            stackView.replace(stackView.currentItem, "qrc:/gui/StreamSegue.qml", {
+                                  appName: nextAppName,
+                                  hostName: hostName,
+                                  session: sessionToStart,
+                                  boxArtImageUrl: nextBoxArtImageUrl
+                              }, StackView.Immediate)
         }
         else {
             // Exit this view
-            stackView.pop()
+            stackView.pop(StackView.Immediate)
         }
     }
 
-    StackView.onActivated: {
-        // Hide the toolbar before we start loading. This must go through
-        // window.streamActive (a plain property folded into the header's
-        // visible: binding in main.qml) rather than imperatively setting
-        // toolBar.visible directly -- an imperative assignment permanently
-        // destroys that binding in QML, which used to leave the stock
-        // toolbar stuck visible on every page after the very first quit.
-        window.streamActive = true
+    onCancelRequested: {
+        nextSession = null
+        stackView.pop(StackView.Immediate)
+    }
 
+    StackView.onActivated: {
         // Connect the quit completion signal
         ComputerManager.quitAppCompleted.connect(quitAppCompleted)
 
@@ -57,38 +62,7 @@ Item {
     }
 
     StackView.onDeactivating: {
-        // Show the toolbar again (see the comment in StackView.onActivated
-        // above for why this goes through window.streamActive)
-        window.streamActive = false
-
         // Disconnect the signal
         ComputerManager.quitAppCompleted.disconnect(quitAppCompleted)
-    }
-
-    Row {
-        anchors.centerIn: parent
-        spacing: 5
-
-        BusyIndicator {
-            id: stageSpinner
-            running: visible
-        }
-
-        Label {
-            id: stageLabel
-            height: stageSpinner.height
-            text: stageText
-            font.pointSize: 20
-            verticalAlignment: Text.AlignVCenter
-
-            wrapMode: Text.Wrap
-        }
-    }
-
-    ErrorMessageDialog {
-        id: errorDialog
-        onClosed: {
-            stackView.pop()
-        }
     }
 }

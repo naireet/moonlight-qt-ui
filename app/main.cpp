@@ -9,6 +9,7 @@
 #include <QNetworkProxy>
 #include <QNetworkProxyFactory>
 #include <QFont>
+#include <QFontDatabase>
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QTemporaryFile>
@@ -69,6 +70,8 @@
 #include "settings/streamingprofilemanager.h"
 #include "settings/streamingpreferences.h"
 #include "gui/sdlgamepadkeynavigation.h"
+#include "gui/uiimageprovider.h"
+#include "gui/uinavigator.h"
 
 #if defined(Q_OS_WIN32)
 #define IS_UNSPECIFIED_HANDLE(x) ((x) == INVALID_HANDLE_VALUE || (x) == NULL)
@@ -977,6 +980,13 @@ int main(int argc, char *argv[])
     }
 #endif
 
+    // The UI font covers Latin, Greek, Cyrillic and Vietnamese. Qt falls back to
+    // the system fonts for other scripts.
+    if (QFontDatabase::addApplicationFont(":/data/Manrope-Regular.ttf") >= 0 &&
+            QFontDatabase::addApplicationFont(":/data/Manrope-Bold.ttf") >= 0) {
+        app.setFont(QFont("Manrope"));
+    }
+
 #ifndef Q_OS_DARWIN
     // Set the window icon except on macOS where we want to keep the
     // modified macOS 11 style rounded corner icon.
@@ -1023,30 +1033,29 @@ int main(int argc, char *argv[])
                                                           return StreamingProfileManager::get(qmlEngine);
                                                       });
 
+    qmlRegisterSingletonType<UiNavigator>("UiNavigator", 1, 0,
+                                          "UiNavigator",
+                                          [](QQmlEngine*, QJSEngine*) -> QObject* {
+                                              return new UiNavigator();
+                                          });
+    qmlRegisterSingletonType(QUrl("qrc:/gui/Theme.qml"), "Theme", 1, 0, "Theme");
+
     // Create the identity manager on the main thread
     IdentityManager::get();
 
-    // We require the Material theme
-    QQuickStyle::setStyle("Material");
-
-    // Our icons are styled for a dark theme, so we do not allow the user to override this
-    qputenv("QT_QUICK_CONTROLS_MATERIAL_THEME", "Dark");
-
-    // These are defaults that we allow the user to override
-    if (!qEnvironmentVariableIsSet("QT_QUICK_CONTROLS_MATERIAL_ACCENT")) {
-        qputenv("QT_QUICK_CONTROLS_MATERIAL_ACCENT", "Purple");
-    }
-    if (!qEnvironmentVariableIsSet("QT_QUICK_CONTROLS_MATERIAL_VARIANT")) {
-        qputenv("QT_QUICK_CONTROLS_MATERIAL_VARIANT", "Dense");
-    }
-    if (!qEnvironmentVariableIsSet("QT_QUICK_CONTROLS_MATERIAL_PRIMARY")) {
-        // Qt 6.9 began to use a different shade of Material.Indigo when we use a dark theme
-        // (which is all the time). The new color looks washed out, so manually specify the
-        // old primary color unless the user overrides it themselves.
-        qputenv("QT_QUICK_CONTROLS_MATERIAL_PRIMARY", "#3F51B5");
-    }
+    // We draw our own controls (see gui/Theme.qml), so use the plainest style
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QQuickStyle::setStyle("Basic");
+#else
+    QQuickStyle::setStyle("Default");
+#endif
 
     QQmlApplicationEngine engine;
+
+    // The engine takes ownership of these
+    engine.addImageProvider("icon", new IconProvider());
+    engine.addImageProvider("art", new ArtProvider());
+
     QString initialView;
     bool hasGUI = true;
 

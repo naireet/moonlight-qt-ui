@@ -24,6 +24,10 @@ public:
     Q_INVOKABLE void execute(ComputerManager *manager);
     Q_INVOKABLE bool isExecuted() const;
 
+    // What to show while quitting: "computer", "app" and "boxArt" (a URL).
+    // The last two are empty until the PC says what it is running.
+    Q_INVOKABLE QVariantMap target() const;
+
 signals:
     void searchingComputer();
     void quittingApp();

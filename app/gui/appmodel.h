@@ -53,6 +53,17 @@ public:
 
     Q_INVOKABLE void commitFavoriteOrder();
 
+    // Remembers the favorite order, so a move can be taken back
+    Q_INVOKABLE void beginFavoriteMove();
+
+    Q_INVOKABLE void cancelFavoriteMove();
+
+    // The position of an app in this model, or -1
+    Q_INVOKABLE int indexOfApp(int appId);
+
+    // All roles of an app by name
+    Q_INVOKABLE QVariantMap get(int appIndex);
+
     Q_INVOKABLE bool isGameModeAvailable();
 
     Q_INVOKABLE int addAppToGameMode(int appIndex);
@@ -86,4 +97,5 @@ private:
     QVector<NvApp> m_VisibleApps, m_AllApps;
     int m_CurrentGameId;
     bool m_ShowHiddenGames;
+    QHash<int, int> m_SavedFavoriteOrder;
 };

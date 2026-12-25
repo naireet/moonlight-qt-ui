@@ -20,7 +20,9 @@ class ComputerModel : public QAbstractListModel
         StatusUnknownRole,
         ServerSupportedRole,
         DetailsRole,
-        UuidRole
+        UuidRole,
+        RunningAppRole,
+        CoversRole
     };
 
 public:
@@ -53,6 +55,9 @@ public:
     Q_INVOKABLE void renameComputer(QString uuid, QString name);
 
     Q_INVOKABLE Session* createSessionForCurrentGame(int computerIndex);
+
+    // Looks for box art that was downloaded since the covers were last read
+    Q_INVOKABLE void refreshCovers();
 
 signals:
     void pairingCompleted(QVariant error);

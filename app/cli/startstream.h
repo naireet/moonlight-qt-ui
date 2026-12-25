@@ -29,6 +29,10 @@ public:
     Q_INVOKABLE void quitRunningApp();
     Q_INVOKABLE bool isExecuted() const;
 
+    // What to show while launching: "computer", "app" and "boxArt" (a URL, or
+    // empty if it isn't cached). Known PCs are described before they answer.
+    Q_INVOKABLE QVariantMap target() const;
+
 signals:
     void searchingComputer();
     void searchingApp();

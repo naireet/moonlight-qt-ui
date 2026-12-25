@@ -1,10 +1,12 @@
 #include "startstream.h"
+#include "backend/boxartmanager.h"
 #include "backend/computermanager.h"
 #include "backend/computerseeker.h"
 #include "streaming/session.h"
 
 #include <QPointer>
 #include <QTimer>
+#include <QUrl>
 
 #include <utility>
 
@@ -71,7 +73,7 @@ public:
 
         {
             QReadLocker lock(&m_Computer->lock);
-            int index = getAppIndex();
+            int index = getAppIndex(m_Computer);
             if (index == -1) {
                 return false;
             }
@@ -188,24 +190,51 @@ public:
         }
     }
 
-    int getAppIndex() const
+    // The caller must hold the computer's lock
+    int getAppIndex(const QSharedPointer<NvComputer>& computer) const
     {
         // Prefer an exact UUID match when one was given (e.g. by a Game Mode
         // shortcut), since app names can be renamed or duplicated on the host.
         if (!m_AppUuid.isEmpty()) {
-            for (int i = 0; i < m_Computer->appList.length(); i++) {
-                if (m_Computer->appList[i].uuid.compare(m_AppUuid, Qt::CaseInsensitive) == 0) {
+            for (int i = 0; i < computer->appList.length(); i++) {
+                if (computer->appList[i].uuid.compare(m_AppUuid, Qt::CaseInsensitive) == 0) {
                     return i;
                 }
             }
         }
 
-        for (int i = 0; i < m_Computer->appList.length(); i++) {
-            if (m_Computer->appList[i].name.toLower() == m_AppName.toLower()) {
+        for (int i = 0; i < computer->appList.length(); i++) {
+            if (computer->appList[i].name.toLower() == m_AppName.toLower()) {
                 return i;
             }
         }
         return -1;
+    }
+
+    QVariantMap getTarget() const
+    {
+        QString computerName = m_ComputerName;
+        QString appName = m_AppName;
+        QString boxArt;
+
+        QSharedPointer<NvComputer> computer = m_Computer;
+        if (!computer && m_ComputerSeeker != nullptr) {
+            computer = m_ComputerSeeker->findMatchingComputer();
+        }
+        if (computer) {
+            QReadLocker lock(&computer->lock);
+            computerName = computer->name;
+            int index = getAppIndex(computer);
+            if (index != -1) {
+                appName = computer->appList[index].name;
+                QString path = BoxArtManager::getCachedBoxArtPath(computer.data(), computer->appList[index].id);
+                if (!path.isEmpty()) {
+                    boxArt = QUrl::fromLocalFile(path).toString();
+                }
+            }
+        }
+
+        return { { "computer", computerName }, { "app", appName }, { "boxArt", boxArt } };
     }
 
     QString getCurrentAppName() const
@@ -224,7 +253,7 @@ public:
     QString m_AppUuid;
     StreamingPreferences *m_Preferences;
     QPointer<ComputerManager> m_ComputerManager;
-    ComputerSeeker *m_ComputerSeeker;
+    ComputerSeeker *m_ComputerSeeker = nullptr;
     QSharedPointer<NvComputer> m_Computer;
     NvApp m_App;
     State m_State;
@@ -268,6 +297,12 @@ void Launcher::quitRunningApp()
     Q_D(Launcher);
     Event event(Event::AppQuitRequested);
     d->handleEvent(event);
+}
+
+QVariantMap Launcher::target() const
+{
+    Q_D(const Launcher);
+    return d->getTarget();
 }
 
 bool Launcher::isExecuted() const

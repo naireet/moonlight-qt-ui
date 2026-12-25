@@ -1,43 +1,73 @@
-import QtQuick 2.0
-import QtQuick.Controls 2.2
+import QtQuick 2.15
+import QtQuick.Controls 2.15
 
 import ComputerManager 1.0
 
-Item {
+import "components"
+
+SessionScreen {
+    stageText: qsTr("Connecting to the PC")
+    cancelText: qsTr("Cancel")
+
+    // Fills in the names and art once the launcher knows which PC and app it is
+    function showTarget() {
+        var target = launcher.target()
+        hostName = target.computer
+        appName = target.app
+        boxArtImageUrl = target.boxArt
+    }
+
     function onSearchingComputer() {
-        stageLabel.text = qsTr("Establishing connection to PC...")
+        showTarget()
     }
 
     function onSearchingApp() {
-        stageLabel.text = qsTr("Loading app list...")
+        showTarget()
+        stageText = qsTr("Looking for the game")
     }
 
-    function onSessionCreated(appName, session) {
-        var component = Qt.createComponent("StreamSegue.qml")
-        stackView.push(component, {
-            "appName": appName,
-            "session": session,
-            "quitAfter": true
-        })
+    function onSessionCreated(name, session) {
+        showTarget()
+        stackView.push("qrc:/gui/StreamSegue.qml", {
+                           appName: name,
+                           hostName: hostName,
+                           session: session,
+                           boxArtImageUrl: boxArtImageUrl,
+                           quitAfter: true
+                       }, StackView.Immediate)
     }
 
     function onLaunchFailed(message) {
-        errorDialog.text = message
-        errorDialog.open()
         console.error(message)
+        busy = false
+        cancelText = ""
+        stageText = qsTr("Didn't start")
+        window.showError(qsTr("Couldn't start %1").arg(appName), message,
+                         "https://github.com/moonlight-stream/moonlight-docs/wiki/Troubleshooting", function() { Qt.quit() })
     }
 
-    function onAppQuitRequired(appName) {
-        quitAppDialog.appName = appName
-        quitAppDialog.open()
+    function onAppQuitRequired(runningName) {
+        showTarget()
+        stageText = qsTr("Another game is running")
+        busy = false
+        var dialog = window.ask({
+            title: qsTr("Quit %1?").arg(runningName),
+            text: qsTr("It is still running on %1. Unsaved progress will be lost.").arg(hostName),
+            buttons: [{text: qsTr("Cancel"), run: () => Qt.quit()},
+                      {text: qsTr("Quit and play %1").arg(appName), danger: true, run: () => quitRunningApp(runningName)}]
+        })
+        dialog.cancelled.connect(function() { Qt.quit() })
     }
+
+    function quitRunningApp(runningName) {
+        stageText = qsTr("Quitting %1").arg(runningName)
+        busy = true
+        launcher.quitRunningApp()
+    }
+
+    onCancelRequested: Qt.quit()
 
     StackView.onActivated: {
-        // See QuitSegue.qml's StackView.onActivated for why this goes
-        // through window.streamActive rather than a direct
-        // toolBar.visible assignment.
-        window.streamActive = true
-
         if (!launcher.isExecuted()) {
             launcher.searchingComputer.connect(onSearchingComputer)
             launcher.searchingApp.connect(onSearchingApp)
@@ -46,47 +76,5 @@ Item {
             launcher.appQuitRequired.connect(onAppQuitRequired)
             launcher.execute(ComputerManager)
         }
-    }
-
-    Row {
-        anchors.centerIn: parent
-        spacing: 5
-
-        BusyIndicator {
-            id: stageSpinner
-            running: visible
-        }
-
-        Label {
-            id: stageLabel
-            height: stageSpinner.height
-            font.pointSize: 20
-            verticalAlignment: Text.AlignVCenter
-
-            wrapMode: Text.Wrap
-        }
-    }
-
-    ErrorMessageDialog {
-        id: errorDialog
-
-        onClosed: {
-            Qt.quit();
-        }
-    }
-
-    NavigableMessageDialog {
-        id: quitAppDialog
-        text:qsTr("Are you sure you want to quit %1? Any unsaved progress will be lost.").arg(appName)
-        standardButtons: Dialog.Yes | Dialog.No
-        property string appName : ""
-
-        function quitApp() {
-            stageLabel.text = qsTranslate("QuitSegue", "Quitting %1...").arg(appName)
-            launcher.quitRunningApp()
-        }
-
-        onAccepted: quitApp()
-        onRejected: Qt.quit()
     }
 }

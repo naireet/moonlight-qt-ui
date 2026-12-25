@@ -15,6 +15,9 @@ public:
 
     void start(int timeout);
 
+    // The saved PC this name, address or UUID belongs to, if there is one
+    QSharedPointer<NvComputer> findMatchingComputer() const;
+
 signals:
     void computerFound(QSharedPointer<NvComputer> computer);
     void errorTimeout();
@@ -25,7 +28,6 @@ private slots:
 
 private:
     bool matchComputer(QSharedPointer<NvComputer> computer) const;
-    QSharedPointer<NvComputer> findMatchingComputer() const;
     bool isOnline(QSharedPointer<NvComputer> computer) const;
 
 private:
