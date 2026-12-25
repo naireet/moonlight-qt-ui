@@ -4,6 +4,7 @@ import QtQuick.Controls 2.15
 import StreamingPreferences 1.0
 import SystemProperties 1.0
 import Theme 1.0
+import UiNavigator 1.0
 
 import "components"
 
@@ -81,9 +82,9 @@ NavScope {
         case Qt.Key_PageUp:
         case Qt.Key_PageDown:
             if (!event.isAutoRepeat) {
-                var next = sectionIndex + (event.key === Qt.Key_PageUp ? -1 : 1)
-                if (next >= 0 && next < sections.length) {
-                    showSection(sections[next].name)
+                var target = sectionIndex + (event.key === Qt.Key_PageUp ? -1 : 1)
+                if (target >= 0 && target < sections.length) {
+                    showSection(sections[target].name)
                 }
             }
             break
@@ -106,11 +107,29 @@ NavScope {
             }
             showSection(sections[rail.focusedIndex].name)
             break
+        case Qt.Key_Up:
         case Qt.Key_Down:
-            if (!header.containsFocus) {
-                return
+            if (header.containsFocus) {
+                if (event.key === Qt.Key_Down) {
+                    // To what is below: the sections or the settings
+                    if (window.activeFocusItem.mapToItem(page, 0, 0).x < pane.x) {
+                        focusRail()
+                    }
+                    else {
+                        pane.item.focusFirst()
+                    }
+                }
+                break
             }
-            pane.item.focusFirst()
+            // Up and down stay in their own column, so the end of the settings
+            // doesn't lead into the middle of the sections
+            var next = UiNavigator.next(railHasFocus ? railColumn : pane.item, window.activeFocusItem, event.key)
+            if (!next && event.key === Qt.Key_Up && !event.isAutoRepeat) {
+                next = UiNavigator.next(header, window.activeFocusItem, event.key)
+            }
+            if (next) {
+                next.forceActiveFocus()
+            }
             break
         default:
             return

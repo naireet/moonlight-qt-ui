@@ -154,7 +154,7 @@ SettingsPane {
 
         SliderRow {
             label: qsTr("Bitrate")
-            help: StreamingPreferences.autoAdjustBitrate ? qsTr("Changing it turns automatic off") : qsTr("Raise it for a better picture, lower it if the stream stutters")
+            help: StreamingPreferences.autoAdjustBitrate ? qsTr("Changing it turns automatic off") : qsTr("Higher looks better, lower stutters less")
             from: 500
             to: pane.maximumBitrate
             step: 500
