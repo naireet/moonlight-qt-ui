@@ -1,15 +1,18 @@
 #include "streamcontrol.h"
 #include "backend/gamemode.h"
+#include "functiontask.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileSystemWatcher>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QtDebug>
 
@@ -51,7 +54,8 @@ StreamControl::StreamControl(const QString& dataDir, QObject* parent)
       m_StatsTimer(nullptr),
       m_Active(false),
       m_StatsVisible(false),
-      m_HasStats(false)
+      m_HasStats(false),
+      m_SessionId(0)
 {
 }
 
@@ -110,33 +114,52 @@ void StreamControl::removeStaleState(const QString& dataDir)
     }
 }
 
-StreamControl::Command StreamControl::parseCommand(const QByteArray& json, qint64 nowSecs)
+StreamControl::ParsedCommand StreamControl::parseCommand(const QByteArray& json, qint64 nowSecs)
 {
     QJsonObject object = QJsonDocument::fromJson(json).object();
+    ParsedCommand parsed;
 
     QJsonValue ts = object.value("ts");
     if (!ts.isDouble()) {
-        return CommandNone;
+        return parsed;
     }
     qint64 age = nowSecs - (qint64)ts.toDouble();
     if (age > k_MaxCommandAgeSecs || age < -k_MaxCommandAgeSecs) {
-        return CommandNone;
+        return parsed;
     }
 
     QString command = object.value("command").toString();
     if (command == "disconnect") {
-        return CommandDisconnect;
+        parsed.command = CommandDisconnect;
     }
     else if (command == "quit") {
-        return CommandQuit;
+        parsed.command = CommandQuit;
     }
     else if (command == "toggle-stats") {
-        return CommandToggleStats;
+        parsed.command = CommandToggleStats;
     }
     else if (command == "steam-overlay") {
-        return CommandSteamOverlay;
+        parsed.command = CommandSteamOverlay;
     }
-    return CommandNone;
+    else if (command == "send-keys") {
+        QStringList names;
+        const QJsonArray keys = object.value("keys").toArray();
+        for (const QJsonValue& key : keys) {
+            names.append(key.toString());
+        }
+        parsed.keys = KeyChord::parse(names);
+        if (!parsed.keys.isEmpty()) {
+            parsed.command = CommandSendKeys;
+        }
+    }
+    else if (command == "set-bitrate") {
+        double kbps = object.value("bitrateKbps").toDouble();
+        if (kbps > 0) {
+            parsed.bitrateKbps = (int)qBound((double)RuntimeBitrate::k_MinKbps, kbps, (double)RuntimeBitrate::k_MaxKbps);
+            parsed.command = CommandSetBitrate;
+        }
+    }
+    return parsed;
 }
 
 QByteArray StreamControl::statsToJson(const Stats& stats)
@@ -217,15 +240,23 @@ void StreamControl::scan()
             }
         }
 
-        Command command = parseCommand(json, QDateTime::currentSecsSinceEpoch());
-        if (!dispatcher || command == CommandNone) {
+        ParsedCommand parsed = parseCommand(json, QDateTime::currentSecsSinceEpoch());
+        if (!dispatcher || parsed.command == CommandNone) {
             qInfo() << "Ignoring stream control file" << info.fileName()
                     << (dispatcher ? "(invalid or too old)" : "(no active stream)");
             continue;
         }
 
-        qInfo() << "Stream control command:" << command;
-        dispatcher(command);
+        qInfo() << "Stream control command:" << parsed.command;
+        if (parsed.command == CommandSetBitrate) {
+            requestBitrate(parsed.bitrateKbps);
+            continue;
+        }
+        if (parsed.command == CommandSendKeys) {
+            QMutexLocker locker(&m_Lock);
+            m_PendingKeys.enqueue(parsed.keys);
+        }
+        dispatcher(parsed.command);
     }
 }
 
@@ -239,12 +270,18 @@ void StreamControl::sessionStarted(const StreamInfo& info, bool statsVisible, Di
         m_StatsVisible = statsVisible;
         m_Dispatcher = std::move(dispatcher);
         m_HasStats = false;
+        m_SessionId++;
+        m_PendingKeys.clear();
+        m_Bitrate = BitrateState();
+        m_Bitrate.configuredKbps = info.bitrateKbps;
+        m_Bitrate.currentKbps = info.bitrateKbps;
     }
 
     // Write the state before picking up commands that arrived early
     QMetaObject::invokeMethod(this, "writeState", Qt::QueuedConnection);
     QMetaObject::invokeMethod(this, "scan", Qt::QueuedConnection);
     QMetaObject::invokeMethod(this, "startStatsTimer", Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, "probeBitrate", Qt::QueuedConnection);
 }
 
 void StreamControl::setStatsVisible(bool visible)
@@ -276,8 +313,149 @@ void StreamControl::sessionEnded()
     m_Active = false;
     m_Dispatcher = nullptr;
     m_HasStats = false;
+    m_Info.computer.clear();
+    m_PendingKeys.clear();
     QFile::remove(statePath());
     QFile::remove(statsPath());
+}
+
+QVector<HostKey> StreamControl::takeKeys()
+{
+    QMutexLocker locker(&m_Lock);
+    return m_PendingKeys.isEmpty() ? QVector<HostKey>() : m_PendingKeys.dequeue();
+}
+
+template<typename T>
+void StreamControl::runForSession(std::function<T(NvComputer*)> task, std::function<void(T)> done)
+{
+    QSharedPointer<NvComputer> computer = m_Info.computer;
+    quint64 sessionId = m_SessionId;
+
+    // It's safe to use this from the worker, since the instance is never destroyed
+    QThreadPool::globalInstance()->start(new FunctionTask([this, computer, sessionId, task, done]() {
+        T result = task(computer.data());
+
+        QMetaObject::invokeMethod(this, [this, sessionId, done, result]() {
+            {
+                QMutexLocker locker(&m_Lock);
+                if (!m_Active || m_SessionId != sessionId) {
+                    return;
+                }
+            }
+            done(result);
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void StreamControl::probeBitrate()
+{
+    QMutexLocker locker(&m_Lock);
+    if (!m_Active || m_Info.computer.isNull() || m_Bitrate.support != RuntimeBitrate::Checking) {
+        return;
+    }
+
+    m_Bitrate.probeAttempts++;
+    runForSession<RuntimeBitrate::Support>(RuntimeBitrate::probe, [this](RuntimeBitrate::Support support) {
+        handleBitrateProbed(support);
+    });
+}
+
+void StreamControl::handleBitrateProbed(RuntimeBitrate::Support support)
+{
+    {
+        QMutexLocker locker(&m_Lock);
+        if (support == RuntimeBitrate::ProbeFailed && m_Bitrate.probeAttempts < k_MaxProbeAttempts) {
+            QTimer::singleShot(k_ProbeRetryMs, this, &StreamControl::probeBitrate);
+            return;
+        }
+
+        qInfo() << "Runtime bitrate support:" << support;
+        m_Bitrate.support = support;
+
+        // Handle a request that arrived while we were checking
+        if (m_Bitrate.queuedKbps != 0) {
+            if (support == RuntimeBitrate::Supported) {
+                startNextBitrateRequest();
+            }
+            else {
+                setBitrateResult(m_Bitrate.queuedKbps, "failed", "This host can't change the bitrate of a running stream");
+                m_Bitrate.queuedKbps = 0;
+            }
+        }
+    }
+
+    writeState();
+}
+
+void StreamControl::requestBitrate(int kbps)
+{
+    {
+        QMutexLocker locker(&m_Lock);
+        if (m_Bitrate.support == RuntimeBitrate::Supported || m_Bitrate.support == RuntimeBitrate::Checking) {
+            // Only the newest value matters if several arrive during a request
+            m_Bitrate.queuedKbps = kbps;
+            setBitrateResult(kbps, "pending");
+            if (m_Bitrate.support == RuntimeBitrate::Supported && !m_Bitrate.requestInFlight) {
+                startNextBitrateRequest();
+            }
+        }
+        else {
+            setBitrateResult(kbps, "failed", "This host can't change the bitrate of a running stream");
+        }
+    }
+
+    writeState();
+}
+
+void StreamControl::startNextBitrateRequest()
+{
+    int kbps = m_Bitrate.queuedKbps;
+    int encoderKbps = RuntimeBitrate::toEncoderKbps(kbps, m_Info.audioKbps);
+
+    m_Bitrate.queuedKbps = 0;
+    m_Bitrate.requestInFlight = true;
+    runForSession<RuntimeBitrate::Result>([encoderKbps](NvComputer* computer) {
+        return RuntimeBitrate::apply(computer, encoderKbps);
+    }, [this, kbps, encoderKbps](RuntimeBitrate::Result result) {
+        handleBitrateApplied(kbps, encoderKbps, result);
+    });
+}
+
+void StreamControl::handleBitrateApplied(int requestedKbps, int sentEncoderKbps, const RuntimeBitrate::Result& result)
+{
+    {
+        QMutexLocker locker(&m_Lock);
+        m_Bitrate.requestInFlight = false;
+
+        if (result.error.isEmpty()) {
+            // The host lowers values above its own limit
+            m_Bitrate.currentKbps = result.appliedEncoderKbps == sentEncoderKbps ?
+                        requestedKbps :
+                        RuntimeBitrate::fromEncoderKbps(result.appliedEncoderKbps, m_Info.audioKbps);
+            qInfo() << "Bitrate changed to" << m_Bitrate.currentKbps << "kbps, encoder" << result.appliedEncoderKbps << "kbps";
+        }
+        else {
+            qWarning() << "Failed to change bitrate to" << requestedKbps << "kbps:" << result.error;
+        }
+
+        if (m_Bitrate.queuedKbps != 0) {
+            // The status stays pending for the newer request
+            startNextBitrateRequest();
+        }
+        else {
+            setBitrateResult(requestedKbps, result.error.isEmpty() ? "applied" : "failed", result.error);
+        }
+    }
+
+    writeState();
+}
+
+void StreamControl::setBitrateResult(int requestedKbps, const QString& status, const QString& error)
+{
+    m_Bitrate.requestedKbps = requestedKbps;
+    m_Bitrate.status = status;
+    m_Bitrate.error = error;
+    m_Bitrate.resultTs = QDateTime::currentSecsSinceEpoch();
 }
 
 void StreamControl::startStatsTimer()
@@ -325,6 +503,39 @@ void StreamControl::writeState()
     state["appName"] = m_Info.appName;
     state["started"] = m_Started;
     state["statsVisible"] = m_StatsVisible;
+
+    QJsonArray capabilities;
+    capabilities.append("send-keys");
+    switch (m_Bitrate.support) {
+    case RuntimeBitrate::Supported:
+        capabilities.append("set-bitrate");
+        break;
+    case RuntimeBitrate::Checking:
+        state["bitrateUnavailable"] = "checking";
+        break;
+    case RuntimeBitrate::Unsupported:
+        state["bitrateUnavailable"] = "unsupported";
+        break;
+    case RuntimeBitrate::Denied:
+        state["bitrateUnavailable"] = "denied";
+        break;
+    case RuntimeBitrate::ProbeFailed:
+        state["bitrateUnavailable"] = "error";
+        break;
+    }
+    state["capabilities"] = capabilities;
+    state["bitrateConfiguredKbps"] = m_Bitrate.configuredKbps;
+    state["bitrateKbps"] = m_Bitrate.currentKbps;
+    if (!m_Bitrate.status.isEmpty()) {
+        QJsonObject result;
+        result["requestedKbps"] = m_Bitrate.requestedKbps;
+        result["status"] = m_Bitrate.status;
+        if (!m_Bitrate.error.isEmpty()) {
+            result["error"] = m_Bitrate.error;
+        }
+        result["ts"] = (double)m_Bitrate.resultTs;
+        state["bitrateResult"] = result;
+    }
 
     QDir().mkpath(m_DataDir);
     QSaveFile file(statePath());

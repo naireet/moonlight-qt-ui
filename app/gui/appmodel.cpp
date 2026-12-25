@@ -4,6 +4,7 @@
 #include "settings/streamingprofilemanager.h"
 
 #include <algorithm>
+#include <utility>
 
 AppModel::AppModel(QObject *parent)
     : QAbstractListModel(parent)
@@ -12,18 +13,36 @@ AppModel::AppModel(QObject *parent)
             this, &AppModel::handleBoxArtLoaded);
 }
 
-void AppModel::initialize(ComputerManager* computerManager, int computerIndex, bool showHiddenGames)
+void AppModel::initialize(ComputerManager* computerManager, QString computerUuid, bool showHiddenGames)
 {
     m_ComputerManager = computerManager;
+    m_Computer.clear();
+    m_CurrentGameId = 0;
+    m_ShowHiddenGames = showHiddenGames;
     connect(m_ComputerManager, &ComputerManager::computerStateChanged,
             this, &AppModel::handleComputerStateChanged);
 
-    Q_ASSERT(computerIndex < m_ComputerManager->getComputers().count());
-    m_Computer = m_ComputerManager->getComputers().at(computerIndex);
-    m_CurrentGameId = m_Computer->currentGameId;
-    m_ShowHiddenGames = showHiddenGames;
+    const QVector<QSharedPointer<NvComputer>> computers = m_ComputerManager->getComputers();
+    for (const QSharedPointer<NvComputer>& computer : computers) {
+        if (computer->uuid == computerUuid) {
+            m_Computer = computer;
+            break;
+        }
+    }
 
-    updateAppList(m_Computer->appList);
+    Q_ASSERT(!m_Computer.isNull());
+    if (m_Computer.isNull()) {
+        return;
+    }
+
+    QVector<NvApp> appList;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        m_CurrentGameId = m_Computer->currentGameId;
+        appList = m_Computer->appList;
+    }
+
+    updateAppList(appList);
 }
 
 int AppModel::getRunningAppId()
@@ -44,32 +63,37 @@ QString AppModel::getRunningAppName()
     return nullptr;
 }
 
-Session* AppModel::createSessionForApp(int appIndex)
+Session* AppModel::createSessionForApp(int appId)
 {
-    Q_ASSERT(appIndex < m_VisibleApps.count());
-    NvApp app = m_VisibleApps.at(appIndex);
+    for (const NvApp& candidate : std::as_const(m_AllApps)) {
+        if (candidate.id == appId) {
+            NvApp app = candidate;
 
-    if (!app.preferredProfileId.isEmpty()) {
-        // Build a standalone StreamingPreferences instance (NOT the global
-        // singleton) so applying a pinned per-app profile here can never
-        // touch the user's actual globally-active profile or its settings.
-        // Its constructor loads current saved values as a baseline, then
-        // applyProfileTo() overwrites the profile-controlled fields on top
-        // -- no save() call, no signal emission, nothing persisted. Session
-        // takes ownership (ownsPreferences=true) and will delete it when
-        // the session ends, since nothing else references it.
-        StreamingPreferences* overridePreferences = StreamingPreferences::createStandalone(nullptr);
-        if (StreamingProfileManager::get()->applyProfileTo(app.preferredProfileId, overridePreferences)) {
-            return new Session(m_Computer, app, overridePreferences, /* ownsPreferences= */ true);
+            if (!app.preferredProfileId.isEmpty()) {
+                // Build a standalone StreamingPreferences instance (NOT the global
+                // singleton) so applying a pinned per-app profile here can never
+                // touch the user's actual globally-active profile or its settings.
+                // Its constructor loads current saved values as a baseline, then
+                // applyProfileTo() overwrites the profile-controlled fields on top
+                // -- no save() call, no signal emission, nothing persisted. Session
+                // takes ownership (ownsPreferences=true) and will delete it when
+                // the session ends, since nothing else references it.
+                StreamingPreferences* overridePreferences = StreamingPreferences::createStandalone(nullptr);
+                if (StreamingProfileManager::get()->applyProfileTo(app.preferredProfileId, overridePreferences)) {
+                    return new Session(m_Computer, app, overridePreferences, /* ownsPreferences= */ true);
+                }
+
+                // The pinned profile no longer exists (e.g. it was deleted) --
+                // fall back to the global default rather than leaking or using an
+                // unapplied, half-baked preferences object.
+                delete overridePreferences;
+            }
+
+            return new Session(m_Computer, app);
         }
-
-        // The pinned profile no longer exists (e.g. it was deleted) --
-        // fall back to the global default rather than leaking or using an
-        // unapplied, half-baked preferences object.
-        delete overridePreferences;
     }
 
-    return new Session(m_Computer, app);
+    return nullptr;
 }
 
 int AppModel::getDirectLaunchAppIndex()
@@ -98,7 +122,7 @@ QVariant AppModel::data(const QModelIndex &index, int role) const
     if (!index.isValid())
         return QVariant();
 
-    Q_ASSERT(index.row() < m_VisibleApps.count());
+    Q_ASSERT(index.row() >= 0 && index.row() < m_VisibleApps.count());
     NvApp app = m_VisibleApps.at(index.row());
 
     switch (role)
@@ -106,7 +130,7 @@ QVariant AppModel::data(const QModelIndex &index, int role) const
     case NameRole:
         return app.name;
     case RunningRole:
-        return m_Computer->currentGameId == app.id;
+        return m_CurrentGameId == app.id;
     case BoxArtRole:
         // FIXME: const-correctness
         return const_cast<BoxArtManager&>(m_BoxArtManager).loadBoxArt(m_Computer, app);
@@ -297,7 +321,7 @@ void AppModel::updateAppList(QVector<NvApp> newList)
 
 void AppModel::setAppHidden(int appIndex, bool hidden)
 {
-    Q_ASSERT(appIndex < m_VisibleApps.count());
+    Q_ASSERT(appIndex >= 0 && appIndex < m_VisibleApps.count());
     int appId = m_VisibleApps.at(appIndex).id;
 
     {
@@ -316,7 +340,7 @@ void AppModel::setAppHidden(int appIndex, bool hidden)
 
 void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
 {
-    Q_ASSERT(appIndex < m_VisibleApps.count());
+    Q_ASSERT(appIndex >= 0 && appIndex < m_VisibleApps.count());
     int appId = m_VisibleApps.at(appIndex).id;
 
     {
@@ -342,7 +366,7 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
 
 void AppModel::setAppFavorite(int appIndex, bool favorite)
 {
-    Q_ASSERT(appIndex < m_VisibleApps.count());
+    Q_ASSERT(appIndex >= 0 && appIndex < m_VisibleApps.count());
     int appId = m_VisibleApps.at(appIndex).id;
 
     {
@@ -370,7 +394,7 @@ void AppModel::setAppFavorite(int appIndex, bool favorite)
 
 void AppModel::setAppPreferredProfile(int appIndex, const QString& profileId)
 {
-    Q_ASSERT(appIndex < m_VisibleApps.count());
+    Q_ASSERT(appIndex >= 0 && appIndex < m_VisibleApps.count());
     int appId = m_VisibleApps.at(appIndex).id;
 
     {
@@ -392,7 +416,7 @@ void AppModel::setAppPreferredProfile(int appIndex, const QString& profileId)
 
 void AppModel::moveFavorite(int appIndex, int direction)
 {
-    Q_ASSERT(appIndex < m_VisibleApps.count());
+    Q_ASSERT(appIndex >= 0 && appIndex < m_VisibleApps.count());
 
     if (direction != -1 && direction != 1) {
         return;
@@ -513,21 +537,33 @@ bool AppModel::isGameModeAvailable()
 
 int AppModel::addAppToGameMode(int appIndex)
 {
-    Q_ASSERT(appIndex < m_VisibleApps.count());
-    return GameMode::requestAdd(m_Computer, { m_VisibleApps.at(appIndex) }, false);
+    Q_ASSERT(appIndex >= 0 && appIndex < m_VisibleApps.count());
+    return GameMode::requestAdd(m_Computer.data(), { m_VisibleApps.at(appIndex) }, false);
 }
 
-void AppModel::handleComputerStateChanged(NvComputer* computer)
+void AppModel::handleComputerStateChanged(QSharedPointer<NvComputer> computer)
 {
     // Ignore updates for computers that aren't ours
     if (computer != m_Computer) {
         return;
     }
 
+    NvComputer::ComputerState state;
+    NvComputer::PairState pairState;
+    QVector<NvApp> appList;
+    int currentGameId;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        state = m_Computer->state;
+        pairState = m_Computer->pairState;
+        appList = m_Computer->appList;
+        currentGameId = m_Computer->currentGameId;
+    }
+
     // If the computer has gone offline or we've been unpaired,
     // signal the UI so we can go back to the PC view.
-    if (m_Computer->state == NvComputer::CS_OFFLINE ||
-            m_Computer->pairState == NvComputer::PS_NOT_PAIRED) {
+    if (state == NvComputer::CS_OFFLINE ||
+            pairState == NvComputer::PS_NOT_PAIRED) {
         emit computerLost();
         return;
     }
@@ -535,15 +571,18 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
     // First, process additions/removals from the app list. This
     // is required because the new game may now be running, so
     // we can't check that first.
-    if (computer->appList != m_AllApps) {
-        updateAppList(computer->appList);
+    if (appList != m_AllApps) {
+        updateAppList(appList);
     }
 
     // Finally, process changes to the active app
-    if (computer->currentGameId != m_CurrentGameId) {
+    if (currentGameId != m_CurrentGameId) {
+        int oldGameId = m_CurrentGameId;
+        m_CurrentGameId = currentGameId;
+
         // First, invalidate the running state of newly running game
         for (int i = 0; i < m_VisibleApps.count(); i++) {
-            if (m_VisibleApps[i].id == computer->currentGameId) {
+            if (m_VisibleApps[i].id == m_CurrentGameId) {
                 emit dataChanged(createIndex(i, 0),
                                  createIndex(i, 0),
                                  QVector<int>() << RunningRole);
@@ -552,9 +591,9 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
         }
 
         // Next, invalidate the running state of the old game (if it exists)
-        if (m_CurrentGameId != 0) {
+        if (oldGameId != 0) {
             for (int i = 0; i < m_VisibleApps.count(); i++) {
-                if (m_VisibleApps[i].id == m_CurrentGameId) {
+                if (m_VisibleApps[i].id == oldGameId) {
                     emit dataChanged(createIndex(i, 0),
                                      createIndex(i, 0),
                                      QVector<int>() << RunningRole);
@@ -562,17 +601,20 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
                 }
             }
         }
-
-        // Now update our internal state
-        m_CurrentGameId = m_Computer->currentGameId;
     }
 }
 
-void AppModel::handleBoxArtLoaded(NvComputer* computer, NvApp app, QUrl /* image */)
+void AppModel::handleBoxArtLoaded(QSharedPointer<NvComputer> computer, NvApp app, QUrl /* image */)
 {
     Q_ASSERT(computer == m_Computer);
 
-    int index = m_VisibleApps.indexOf(app);
+    int index = -1;
+    for (int i = 0; i < m_VisibleApps.count(); i++) {
+        if (m_VisibleApps.at(i).id == app.id) {
+            index = i;
+            break;
+        }
+    }
 
     // Make sure we're not delivering a callback to an app that's already been removed
     if (index >= 0) {

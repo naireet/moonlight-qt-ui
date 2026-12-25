@@ -3,6 +3,7 @@
 #include "session.h"
 #include "backend/nvcomputer.h"
 
+#include <QSharedPointer>
 #include <QTimer>
 #include <QUrl>
 
@@ -19,7 +20,7 @@ public:
     // perAppProfile is set, in which case the app's pinned profile is
     // re-applied to a standalone copy for each new session (mirroring
     // AppModel::createSessionForApp()).
-    StreamReconnector(NvComputer* computer, const NvApp& app,
+    StreamReconnector(QSharedPointer<NvComputer> computer, const NvApp& app,
                       StreamingPreferences* preferences, bool perAppProfile);
 
     Q_INVOKABLE QString hostName() const;
@@ -52,7 +53,7 @@ private:
     // gameId < 0 means the host could not be reached
     void handlePollResult(int gameId);
 
-    NvComputer* m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
     NvApp m_App;
     StreamingPreferences* m_Preferences;
     bool m_PerAppProfile;
