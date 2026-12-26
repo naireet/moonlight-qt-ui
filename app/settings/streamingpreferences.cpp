@@ -124,6 +124,10 @@ void StreamingPreferences::reload()
 
     int defaultVer = settings.value(SER_DEFAULTVER, 0).toInt();
 
+    // Some defaults changed for new installs only. Existing ones keep what they
+    // have, even for settings they never saved.
+    const bool newInstall = !settings.contains(SER_DEFAULTVER);
+
 #ifdef Q_OS_DARWIN
     recommendedFullScreenMode = WindowMode::WM_FULLSCREEN_DESKTOP;
 #else
@@ -162,13 +166,14 @@ void StreamingPreferences::reload()
     gamepadGuideButtonChord = settings.value(SER_GAMEPADGUIDECHORD, false).toBool();
     detectNetworkBlocking = settings.value(SER_DETECTNETBLOCKING, true).toBool();
     showPerformanceOverlay = settings.value(SER_SHOWPERFOVERLAY, false).toBool();
-    statsOverlayLite = settings.value(SER_STATSOVERLAYLITE, false).toBool();
+    statsOverlayLite = settings.value(SER_STATSOVERLAYLITE, newInstall).toBool();
     statsOverlayFont = static_cast<StatsOverlayFont>(settings.value(SER_STATSOVERLAYFONT,
-                                                      static_cast<int>(StatsOverlayFont::SOF_MODESEVEN)).toInt());
+                                                      static_cast<int>(newInstall ? StatsOverlayFont::SOF_JETBRAINS_MONO :
+                                                                                    StatsOverlayFont::SOF_MODESEVEN)).toInt());
     statsOverlayColor = static_cast<StatsOverlayColor>(settings.value(SER_STATSOVERLAYCOLOR,
                                                         static_cast<int>(StatsOverlayColor::SOC_YELLOW)).toInt());
     appGridTileScale = qBound(60, settings.value(SER_APPGRIDTILESCALE, 100).toInt(), 100);
-    appGridTileGap = qBound(4, settings.value(SER_APPGRIDTILEGAP, 10).toInt(), 24);
+    appGridTileGap = qBound(0, settings.value(SER_APPGRIDTILEGAP, 10).toInt(), 24);
     // Remembers whether the user was last browsing apps in Coverflow rather
     // than the default Grid view, so re-entering a host's app list doesn't
     // always reset back to Grid.
@@ -207,9 +212,11 @@ void StreamingPreferences::reload()
     // correctly-highlighted selection.
     accentColor = settings.value(SER_ACCENTCOLOR, "#B366FF").toString();
     backgroundStyle = static_cast<BackgroundStyle>(settings.value(SER_BACKGROUNDSTYLE,
-                                                    static_cast<int>(BackgroundStyle::BackgroundGradient)).toInt());
+                                                    static_cast<int>(newInstall ? BackgroundStyle::BackgroundAppArt :
+                                                                                  BackgroundStyle::BackgroundGradient)).toInt());
     backgroundMotionTier = static_cast<BackgroundMotionTier>(settings.value(SER_BACKGROUNDMOTIONTIER,
-                                                    static_cast<int>(BackgroundMotionTier::MotionStatic)).toInt());
+                                                    static_cast<int>(newInstall ? BackgroundMotionTier::MotionSubtle :
+                                                                                  BackgroundMotionTier::MotionStatic)).toInt());
 
 
     // Perform default settings updates as required based on last default version

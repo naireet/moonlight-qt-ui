@@ -209,6 +209,8 @@ SOURCES += \
     path.cpp \
     settings/mappingmanager.cpp \
     gui/sdlgamepadkeynavigation.cpp \
+    gui/uiimageprovider.cpp \
+    gui/uinavigator.cpp \
     streaming/video/overlaymanager.cpp \
     backend/systemproperties.cpp \
     wm.cpp
@@ -255,6 +257,8 @@ HEADERS += \
     path.h \
     settings/mappingmanager.h \
     gui/sdlgamepadkeynavigation.h \
+    gui/uiimageprovider.h \
+    gui/uinavigator.h \
     streaming/video/overlaymanager.h \
     backend/systemproperties.h
 

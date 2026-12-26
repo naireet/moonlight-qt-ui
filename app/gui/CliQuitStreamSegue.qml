@@ -1,60 +1,48 @@
-import QtQuick 2.0
-import QtQuick.Controls 2.2
+import QtQuick 2.15
+import QtQuick.Controls 2.15
 
 import ComputerManager 1.0
-import Session 1.0
 
-Item {
+import "components"
+
+SessionScreen {
+    stageText: qsTr("Connecting to the PC")
+    cancelText: qsTr("Cancel")
+
+    function showTarget() {
+        var target = launcher.target()
+        hostName = target.computer
+        appName = target.app
+        boxArtImageUrl = target.boxArt
+    }
+
     function onSearchingComputer() {
-        stageLabel.text = qsTr("Establishing connection to PC...")
+        hostName = launcher.target().computer
     }
 
     function onQuittingApp() {
-        stageLabel.text = qsTr("Quitting app...")
+        // Too late to change your mind from here on
+        cancelText = ""
+        showTarget()
+        stageText = qsTr("Quitting the game")
     }
 
     function onFailure(message) {
-        errorDialog.text = message
-        errorDialog.open()
+        busy = false
+        cancelText = ""
+        stageText = qsTr("Didn't quit")
+        window.showError(qsTr("Couldn't quit the game"), message,
+                         "https://github.com/moonlight-stream/moonlight-docs/wiki/Troubleshooting", function() { Qt.quit() })
     }
+
+    onCancelRequested: Qt.quit()
 
     StackView.onActivated: {
         if (!launcher.isExecuted()) {
-            // See QuitSegue.qml's StackView.onActivated for why this goes
-            // through window.streamActive rather than a direct
-            // toolBar.visible assignment.
-            window.streamActive = true
             launcher.searchingComputer.connect(onSearchingComputer)
             launcher.quittingApp.connect(onQuittingApp)
             launcher.failed.connect(onFailure)
             launcher.execute(ComputerManager)
-        }
-    }
-
-    Row {
-        anchors.centerIn: parent
-        spacing: 5
-
-        BusyIndicator {
-            id: stageSpinner
-            running: visible
-        }
-
-        Label {
-            id: stageLabel
-            height: stageSpinner.height
-            font.pointSize: 20
-            verticalAlignment: Text.AlignVCenter
-
-            wrapMode: Text.Wrap
-        }
-    }
-
-    ErrorMessageDialog {
-        id: errorDialog
-
-        onClosed: {
-            Qt.quit()
         }
     }
 }

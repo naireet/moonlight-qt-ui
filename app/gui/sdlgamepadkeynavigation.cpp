@@ -1,25 +1,52 @@
 #include "sdlgamepadkeynavigation.h"
 
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QGuiApplication>
 #include <QWindow>
 
+#include <cstdlib>
 #include <utility>
 
 #include "settings/mappingmanager.h"
 
-#define AXIS_NAVIGATION_REPEAT_DELAY 150
+// How often gamepads are read while the UI has focus
+#define POLL_INTERVAL_MS 16
+
+// A held direction repeats after this long, then speeds up in two steps
+#define REPEAT_DELAY_MS 350
+#define REPEAT_INTERVAL_MS 110
+#define REPEAT_INTERVAL_FAST_MS 70
+#define REPEAT_INTERVAL_FASTEST_MS 40
+#define REPEAT_FAST_AFTER_MS 900
+#define REPEAT_FASTEST_AFTER_MS 1800
+
+// The stick has to pass the first value to start moving and come back under
+// the second one to stop, so it doesn't chatter around a single threshold
+#define STICK_PRESS_THRESHOLD 18000
+#define STICK_RELEASE_THRESHOLD 12000
+
+// Ignore tiny pointer movement, like a trackpad being brushed
+#define MOUSE_MOVE_THRESHOLD 6
 
 SdlGamepadKeyNavigation::SdlGamepadKeyNavigation(StreamingPreferences* prefs)
     : m_Prefs(prefs),
       m_Enabled(false),
-      m_UiNavMode(false),
       m_FirstPoll(false),
       m_HasFocus(false),
-      m_LastAxisNavigationEventTime(0)
+      m_StickKey(Qt::Key_unknown),
+      m_RepeatKey(Qt::Key_unknown),
+      m_RepeatStartTime(0),
+      m_NextRepeatTime(0),
+      m_InputMode("mouse"),
+      m_PadStyle("xbox"),
+      m_HasLastMousePos(false)
 {
     m_PollingTimer = new QTimer(this);
+    m_PollingTimer->setTimerType(Qt::PreciseTimer);
     connect(m_PollingTimer, &QTimer::timeout, this, &SdlGamepadKeyNavigation::onPollingTimerFired);
+
+    QGuiApplication::instance()->installEventFilter(this);
 }
 
 SdlGamepadKeyNavigation::~SdlGamepadKeyNavigation()
@@ -69,6 +96,14 @@ void SdlGamepadKeyNavigation::enable()
 
     m_Enabled = true;
 
+    // With a pad connected, start out showing the focus ring and hints
+    if (!m_Gamepads.isEmpty()) {
+        updatePadStyle(m_Gamepads[0]);
+        if (m_InputMode == "mouse") {
+            setInputMode("pad");
+        }
+    }
+
     // Start the polling timer if the window is focused
     updateTimerState();
 }
@@ -84,6 +119,8 @@ void SdlGamepadKeyNavigation::disable()
     Q_ASSERT(!m_PollingTimer->isActive());
 
     m_ActiveButtonKeys.clear();
+    m_StickKey = Qt::Key_unknown;
+    m_RepeatKey = Qt::Key_unknown;
 
     while (!m_Gamepads.isEmpty()) {
         SDL_GameControllerClose(m_Gamepads[0]);
@@ -112,11 +149,14 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
         SDL_FlushEvent(SDL_CONTROLLERBUTTONDOWN);
         SDL_FlushEvent(SDL_CONTROLLERBUTTONUP);
         m_ActiveButtonKeys.clear();
+        m_StickKey = Qt::Key_unknown;
+        m_RepeatKey = Qt::Key_unknown;
         m_FirstPoll = false;
     }
 
-    // Peep events rather than polling to avoid calling SDL_PumpEvents()
-    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) == 1) {
+    // Peep events rather than polling to avoid calling SDL_PumpEvents(). A key
+    // press can start a stream, which disables us, so check that every time.
+    while (m_Enabled && SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) == 1) {
         switch (event.type) {
         case SDL_QUIT:
             // SDL may send us a quit event since we initialize
@@ -125,99 +165,11 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
             QCoreApplication::instance()->quit();
             break;
         case SDL_CONTROLLERBUTTONDOWN:
-        {
-            Uint8 rawButton = event.cbutton.button;
-            Uint8 mappedButton = rawButton;
-
-            // Swap face buttons if needed
-            if (m_Prefs->swapFaceButtons) {
-                switch (mappedButton) {
-                case SDL_CONTROLLER_BUTTON_A:
-                    mappedButton = SDL_CONTROLLER_BUTTON_B;
-                    break;
-                case SDL_CONTROLLER_BUTTON_B:
-                    mappedButton = SDL_CONTROLLER_BUTTON_A;
-                    break;
-                case SDL_CONTROLLER_BUTTON_X:
-                    mappedButton = SDL_CONTROLLER_BUTTON_Y;
-                    break;
-                case SDL_CONTROLLER_BUTTON_Y:
-                    mappedButton = SDL_CONTROLLER_BUTTON_X;
-                    break;
-                }
-            }
-
-            Qt::Key key = Qt::Key_unknown;
-            Qt::KeyboardModifiers modifiers = Qt::NoModifier;
-
-            switch (mappedButton) {
-            case SDL_CONTROLLER_BUTTON_DPAD_UP:
-                if (m_UiNavMode) {
-                    // Back-tab
-                    key = Qt::Key_Tab;
-                    modifiers = Qt::ShiftModifier;
-                }
-                else {
-                    key = Qt::Key_Up;
-                }
-                break;
-            case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
-                key = m_UiNavMode ? Qt::Key_Tab : Qt::Key_Down;
-                break;
-            case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
-                key = Qt::Key_Left;
-                break;
-            case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
-                key = Qt::Key_Right;
-                break;
-            case SDL_CONTROLLER_BUTTON_A:
-                key = m_UiNavMode ? Qt::Key_Space : Qt::Key_Return;
-                break;
-            case SDL_CONTROLLER_BUTTON_B:
-                key = Qt::Key_Escape;
-                break;
-            case SDL_CONTROLLER_BUTTON_X:
-                key = Qt::Key_Menu;
-                break;
-            case SDL_CONTROLLER_BUTTON_Y:
-                // Distinct from Start so StreamSegue's reconnect screen can
-                // bind "quit game" to Y alone. main.qml maps both to settings.
-                key = Qt::Key_Call;
-                break;
-            case SDL_CONTROLLER_BUTTON_START:
-                // HACK: We use this keycode to inform main.qml
-                // to show the settings when Key_Menu is handled
-                // by the control in focus.
-                key = Qt::Key_Hangup;
-                break;
-            case SDL_CONTROLLER_BUTTON_BACK:
-                // Back is unbound by default. Use it as an unambiguous
-                // "open context menu" button (Start always means Settings,
-                // this always means Options on the focused tile).
-                key = Qt::Key_Menu;
-                break;
-            default:
-                break;
-            }
-
-            if (key != Qt::Key_unknown) {
-                m_ActiveButtonKeys.insert(qMakePair(event.cbutton.which, rawButton),
-                                          qMakePair(key, modifiers));
-                sendKey(QEvent::Type::KeyPress, key, modifiers);
-            }
+            handleButtonDown(event.cbutton.which, event.cbutton.button);
             break;
-        }
         case SDL_CONTROLLERBUTTONUP:
-        {
-            auto it = m_ActiveButtonKeys.find(qMakePair(event.cbutton.which, event.cbutton.button));
-            if (it != m_ActiveButtonKeys.end()) {
-                Qt::Key key = it.value().first;
-                Qt::KeyboardModifiers modifiers = it.value().second;
-                m_ActiveButtonKeys.erase(it);
-                sendKey(QEvent::Type::KeyRelease, key, modifiers);
-            }
+            handleButtonUp(event.cbutton.which, event.cbutton.button);
             break;
-        }
         case SDL_CONTROLLERDEVICEADDED:
         {
             SDL_GameController* gc = SDL_GameControllerOpen(event.cdevice.which);
@@ -238,15 +190,10 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
         }
         case SDL_CONTROLLERDEVICEREMOVED:
         {
-            for (auto it = m_ActiveButtonKeys.begin(); it != m_ActiveButtonKeys.end();) {
-                if (it.key().first == event.cdevice.which) {
-                    Qt::Key key = it.value().first;
-                    Qt::KeyboardModifiers modifiers = it.value().second;
-                    it = m_ActiveButtonKeys.erase(it);
-                    sendKey(QEvent::Type::KeyRelease, key, modifiers);
-                }
-                else {
-                    ++it;
+            const auto buttons = m_ActiveButtonKeys.keys();
+            for (const auto& button : buttons) {
+                if (button.first == event.cdevice.which) {
+                    handleButtonUp(button.first, button.second);
                 }
             }
 
@@ -259,58 +206,294 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
         }
     }
 
-    // Handle analog sticks by polling
-    for (auto gc : std::as_const(m_Gamepads)) {
-        short leftX = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX);
-        short leftY = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY);
-        if (SDL_GetTicks() - m_LastAxisNavigationEventTime < AXIS_NAVIGATION_REPEAT_DELAY) {
-            // Do nothing
-        }
-        else if (leftY < -30000) {
-            if (m_UiNavMode) {
-                // Back-tab
-                sendKey(QEvent::Type::KeyPress, Qt::Key_Tab, Qt::ShiftModifier);
-                sendKey(QEvent::Type::KeyRelease, Qt::Key_Tab, Qt::ShiftModifier);
-            }
-            else {
-                sendKey(QEvent::Type::KeyPress, Qt::Key_Up);
-                sendKey(QEvent::Type::KeyRelease, Qt::Key_Up);
-            }
-
-            m_LastAxisNavigationEventTime = SDL_GetTicks();
-        }
-        else if (leftY > 30000) {
-            if (m_UiNavMode) {
-                sendKey(QEvent::Type::KeyPress, Qt::Key_Tab);
-                sendKey(QEvent::Type::KeyRelease, Qt::Key_Tab);
-            }
-            else {
-                sendKey(QEvent::Type::KeyPress, Qt::Key_Down);
-                sendKey(QEvent::Type::KeyRelease, Qt::Key_Down);
-            }
-
-            m_LastAxisNavigationEventTime = SDL_GetTicks();
-        }
-        else if (leftX < -30000) {
-            sendKey(QEvent::Type::KeyPress, Qt::Key_Left);
-            sendKey(QEvent::Type::KeyRelease, Qt::Key_Left);
-            m_LastAxisNavigationEventTime = SDL_GetTicks();
-        }
-        else if (leftX > 30000) {
-            sendKey(QEvent::Type::KeyPress, Qt::Key_Right);
-            sendKey(QEvent::Type::KeyRelease, Qt::Key_Right);
-            m_LastAxisNavigationEventTime = SDL_GetTicks();
-        }
+    if (m_Enabled) {
+        pollSticks();
+    }
+    if (m_Enabled) {
+        serviceRepeat();
     }
 }
 
-void SdlGamepadKeyNavigation::sendKey(QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers)
+void SdlGamepadKeyNavigation::handleButtonDown(SDL_JoystickID which, Uint8 rawButton)
+{
+    Uint8 mappedButton = rawButton;
+
+    // Swap face buttons if needed
+    if (m_Prefs->swapFaceButtons) {
+        switch (mappedButton) {
+        case SDL_CONTROLLER_BUTTON_A:
+            mappedButton = SDL_CONTROLLER_BUTTON_B;
+            break;
+        case SDL_CONTROLLER_BUTTON_B:
+            mappedButton = SDL_CONTROLLER_BUTTON_A;
+            break;
+        case SDL_CONTROLLER_BUTTON_X:
+            mappedButton = SDL_CONTROLLER_BUTTON_Y;
+            break;
+        case SDL_CONTROLLER_BUTTON_Y:
+            mappedButton = SDL_CONTROLLER_BUTTON_X;
+            break;
+        }
+    }
+
+    Qt::Key key = Qt::Key_unknown;
+    bool repeats = false;
+
+    switch (mappedButton) {
+    case SDL_CONTROLLER_BUTTON_DPAD_UP:
+        key = Qt::Key_Up;
+        repeats = true;
+        break;
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+        key = Qt::Key_Down;
+        repeats = true;
+        break;
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+        key = Qt::Key_Left;
+        repeats = true;
+        break;
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+        key = Qt::Key_Right;
+        repeats = true;
+        break;
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+        key = Qt::Key_PageUp;
+        repeats = true;
+        break;
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+        key = Qt::Key_PageDown;
+        repeats = true;
+        break;
+    case SDL_CONTROLLER_BUTTON_A:
+        key = Qt::Key_Return;
+        break;
+    case SDL_CONTROLLER_BUTTON_B:
+        key = Qt::Key_Escape;
+        break;
+    case SDL_CONTROLLER_BUTTON_X:
+        key = Qt::Key_Menu;
+        break;
+    case SDL_CONTROLLER_BUTTON_Y:
+        key = Qt::Key_Call;
+        break;
+    case SDL_CONTROLLER_BUTTON_START:
+        key = Qt::Key_Hangup;
+        break;
+    case SDL_CONTROLLER_BUTTON_BACK:
+        key = Qt::Key_Context1;
+        break;
+    default:
+        return;
+    }
+
+    updatePadStyle(SDL_GameControllerFromInstanceID(which));
+    setInputMode("pad");
+
+    m_ActiveButtonKeys.insert(qMakePair(which, rawButton), key);
+    if (repeats) {
+        pressRepeating(key);
+    }
+    else {
+        sendKey(QEvent::Type::KeyPress, key);
+    }
+}
+
+void SdlGamepadKeyNavigation::handleButtonUp(SDL_JoystickID which, Uint8 rawButton)
+{
+    auto it = m_ActiveButtonKeys.find(qMakePair(which, rawButton));
+    if (it == m_ActiveButtonKeys.end()) {
+        return;
+    }
+
+    Qt::Key key = it.value();
+    m_ActiveButtonKeys.erase(it);
+    releaseRepeating(key);
+    sendKey(QEvent::Type::KeyRelease, key);
+}
+
+void SdlGamepadKeyNavigation::pollSticks()
+{
+    // Take the stick that is pushed the furthest
+    int x = 0, y = 0;
+    SDL_GameController* source = nullptr;
+    for (SDL_GameController* gc : std::as_const(m_Gamepads)) {
+        int leftX = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX);
+        int leftY = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY);
+        if (qMax(std::abs(leftX), std::abs(leftY)) > qMax(std::abs(x), std::abs(y))) {
+            x = leftX;
+            y = leftY;
+            source = gc;
+        }
+    }
+
+    Qt::Key key;
+    if (std::abs(x) > std::abs(y)) {
+        key = x < 0 ? Qt::Key_Left : Qt::Key_Right;
+    }
+    else {
+        key = y < 0 ? Qt::Key_Up : Qt::Key_Down;
+    }
+
+    int deflection = qMax(std::abs(x), std::abs(y));
+    int threshold = key == m_StickKey ? STICK_RELEASE_THRESHOLD : STICK_PRESS_THRESHOLD;
+    if (deflection < threshold) {
+        // Keep the current direction until the stick is nearly centered, so
+        // rolling through a diagonal doesn't stop and restart it
+        if (m_StickKey != Qt::Key_unknown && deflection >= STICK_RELEASE_THRESHOLD) {
+            return;
+        }
+        key = Qt::Key_unknown;
+    }
+
+    if (key == m_StickKey) {
+        return;
+    }
+
+    if (m_StickKey != Qt::Key_unknown) {
+        Qt::Key oldKey = m_StickKey;
+        m_StickKey = Qt::Key_unknown;
+        releaseRepeating(oldKey);
+        sendKey(QEvent::Type::KeyRelease, oldKey);
+    }
+
+    if (key != Qt::Key_unknown) {
+        m_StickKey = key;
+        updatePadStyle(source);
+        setInputMode("pad");
+        pressRepeating(key);
+    }
+}
+
+void SdlGamepadKeyNavigation::pressRepeating(Qt::Key key)
+{
+    m_RepeatKey = key;
+    m_RepeatStartTime = SDL_GetTicks();
+    m_NextRepeatTime = m_RepeatStartTime + REPEAT_DELAY_MS;
+    sendKey(QEvent::Type::KeyPress, key);
+}
+
+void SdlGamepadKeyNavigation::releaseRepeating(Qt::Key key)
+{
+    if (m_RepeatKey == key) {
+        m_RepeatKey = Qt::Key_unknown;
+    }
+}
+
+void SdlGamepadKeyNavigation::serviceRepeat()
+{
+    if (m_RepeatKey == Qt::Key_unknown) {
+        return;
+    }
+
+    Uint32 now = SDL_GetTicks();
+    if (!SDL_TICKS_PASSED(now, m_NextRepeatTime)) {
+        return;
+    }
+
+    Uint32 held = now - m_RepeatStartTime;
+    m_NextRepeatTime = now + (held > REPEAT_FASTEST_AFTER_MS ? REPEAT_INTERVAL_FASTEST_MS :
+                              held > REPEAT_FAST_AFTER_MS ? REPEAT_INTERVAL_FAST_MS :
+                                                            REPEAT_INTERVAL_MS);
+    sendKey(QEvent::Type::KeyPress, m_RepeatKey, true);
+}
+
+void SdlGamepadKeyNavigation::sendKey(QEvent::Type type, Qt::Key key, bool autoRepeat)
 {
     QGuiApplication* app = static_cast<QGuiApplication*>(QGuiApplication::instance());
     QWindow* focusWindow = app->focusWindow();
     if (focusWindow != nullptr) {
-        QKeyEvent keyPressEvent(type, key, modifiers);
-        app->sendEvent(focusWindow, &keyPressEvent);
+        QKeyEvent keyEvent(type, key, Qt::NoModifier, QString(), autoRepeat);
+        app->sendEvent(focusWindow, &keyEvent);
+    }
+}
+
+bool SdlGamepadKeyNavigation::eventFilter(QObject* watched, QEvent* event)
+{
+    // Only look at events as they enter a window, not at each item they visit
+    if (watched->isWindowType()) {
+        switch (event->type()) {
+        case QEvent::KeyPress:
+            // Our own key presses are not spontaneous
+            if (event->spontaneous()) {
+                setInputMode("keyboard");
+            }
+            break;
+        case QEvent::TouchBegin:
+            setInputMode("touch");
+            break;
+        case QEvent::MouseButtonPress:
+            if (static_cast<QMouseEvent*>(event)->source() == Qt::MouseEventNotSynthesized) {
+                setInputMode("mouse");
+            }
+            break;
+        case QEvent::MouseMove:
+        {
+            QMouseEvent* mouseEvent = static_cast<QMouseEvent*>(event);
+            if (mouseEvent->source() != Qt::MouseEventNotSynthesized) {
+                break;
+            }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            QPointF pos = mouseEvent->scenePosition();
+#else
+            QPointF pos = mouseEvent->windowPos();
+#endif
+            if (!m_HasLastMousePos) {
+                m_HasLastMousePos = true;
+                m_LastMousePos = pos;
+            }
+            else if ((pos - m_LastMousePos).manhattanLength() >= MOUSE_MOVE_THRESHOLD) {
+                m_LastMousePos = pos;
+                setInputMode("mouse");
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+
+    return QObject::eventFilter(watched, event);
+}
+
+void SdlGamepadKeyNavigation::setInputMode(const QString& mode)
+{
+    if (mode != "mouse") {
+        m_HasLastMousePos = false;
+    }
+
+    if (m_InputMode != mode) {
+        m_InputMode = mode;
+        emit inputModeChanged();
+    }
+}
+
+void SdlGamepadKeyNavigation::updatePadStyle(SDL_GameController* gc)
+{
+    QString style = "xbox";
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+    if (gc != nullptr) {
+        switch (SDL_GameControllerGetType(gc)) {
+        case SDL_CONTROLLER_TYPE_PS3:
+        case SDL_CONTROLLER_TYPE_PS4:
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+        case SDL_CONTROLLER_TYPE_PS5:
+#endif
+            style = "playstation";
+            break;
+        case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO:
+            style = "nintendo";
+            break;
+        default:
+            break;
+        }
+    }
+#else
+    Q_UNUSED(gc);
+#endif
+
+    if (m_PadStyle != style) {
+        m_PadStyle = style;
+        emit padStyleChanged();
     }
 }
 
@@ -323,8 +506,7 @@ void SdlGamepadKeyNavigation::updateTimerState()
         // Flush events on the first poll
         m_FirstPoll = true;
 
-        // Poll every 50 ms for a new joystick event
-        m_PollingTimer->start(50);
+        m_PollingTimer->start(POLL_INTERVAL_MS);
     }
 }
 
@@ -347,11 +529,6 @@ void SdlGamepadKeyNavigation::pumpGamepadEvents()
     {
         SDL_PumpEvents();
     }
-}
-
-void SdlGamepadKeyNavigation::setUiNavMode(bool uiNavMode)
-{
-    m_UiNavMode = uiNavMode;
 }
 
 int SdlGamepadKeyNavigation::getConnectedGamepads()

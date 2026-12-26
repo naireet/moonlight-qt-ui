@@ -1,58 +1,55 @@
-import QtQuick 2.9
-import QtQuick.Controls 2.2
-import QtQuick.Layouts 1.3
-import QtQuick.Window 2.2
-import QtQuick.Controls.Material 2.2
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Window 2.15
 
 import ComputerManager 1.0
 import AutoUpdateChecker 1.0
 import StreamingPreferences 1.0
+import StreamingProfileManager 1.0
 import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
+import Theme 1.0
+
+import "components"
 
 ApplicationWindow {
+    id: window
+
     property bool pollingActive: false
 
-    // Set by SettingsView to force the back operation to pop all
-    // pages except the initial view. This is required when doing
-    // a retranslate() because AppView breaks for some reason.
+    // Set by the language setting to make going back return to the first page.
+    // The library stops working after a retranslate().
     property bool clearOnBack: false
 
-    // Set by StreamSegue/QuitSegue/CLI segues while a stream is starting,
-    // active, or being quit, to force-hide the header regardless of which
-    // page it is layered over. This must be a plain property (not an
-    // imperative "toolBar.visible = true/false" from those segue files) --
-    // assigning directly to a property that already has a binding
-    // expression (like the header's `visible:` binding below) permanently
-    // destroys that binding in QML, which previously caused the stock
-    // header to get stuck permanently visible on every page after quitting
-    // a single stream, since the old code restored it with a flat
-    // "toolBar.visible = true" instead of restoring the binding.
-    property bool streamActive: false
+    // Session pages (launching, reconnecting, quitting and the CLI pages) set
+    // isSession. There is no navigation while one is up.
+    readonly property bool navigationEnabled: !!stackView.currentItem && !stackView.currentItem.isSession
 
-    // Whether back/settings navigation is allowed right now. Upstream gates
-    // this on toolBar.visible, but our host-select, app-grid and coverflow
-    // screens hide the stock toolbar while still needing navigation.
-    readonly property bool navigationEnabled: !streamActive && !stackView.busy
+    // Set by the update checker
+    property string updateVersion: ""
+    property string updateUrl: ""
 
-    id: window
     width: 1280
-    height: 600
-
-    // Global dark theme. Every stock Qt Quick Controls surface (toolbar,
-    // settings page background, checkboxes, comboboxes, sliders, dialogs)
-    // derives its palette from these Material.* attached properties, so
-    // this is the single override point for the whole app's chrome instead
-    // of the previous per-page ad-hoc gray hack.
-    Material.theme: Material.Dark
-    Material.accent: StreamingPreferences.accentColor
-    Material.primary: "#12141c"
-    Material.background: "#0d0e14"
-    Material.foreground: "#eef0f6"
+    height: 800
+    minimumWidth: 640
+    minimumHeight: 480
+    color: Theme.canvas
 
     // This function runs prior to creation of the initial StackView item
     function doEarlyInit() {
         SdlGamepadKeyNavigation.enable()
+    }
+
+    // A handheld and a TV both want the layout to fill the screen. In a desktop
+    // window it only grows a little, since the user sits close to it.
+    Binding {
+        target: Theme
+        property: "scale"
+        value: {
+            var fit = Math.min(window.width / 1280, window.height / 800)
+            var desktop = SystemProperties.hasDesktopEnvironment && window.visibility !== Window.FullScreen
+            return Math.max(0.8, Math.min(fit, desktop ? 1.25 : 4))
+        }
     }
 
     Component.onCompleted: {
@@ -72,10 +69,21 @@ ApplicationWindow {
         }
 
         if (isGuiLaunch) {
+            AutoUpdateChecker.onUpdateAvailable.connect(function(version, url) {
+                updateVersion = version
+                updateUrl = url
+            })
+            AutoUpdateChecker.start()
+
             // Display any modal dialogs for configuration warnings
             if (StreamingPreferences.configurationWarnings) {
                 if (SystemProperties.isWow64) {
-                    wow64Dialog.open()
+                    ask({
+                        title: qsTr("Wrong version for this PC"),
+                        text: qsTr("This version of Moonlight isn't optimized for your PC. Please download the '%1' version of Moonlight for the best streaming performance.").arg(SystemProperties.friendlyNativeArchName),
+                        buttons: [{text: qsTr("Later")},
+                                  {text: qsTr("Download"), primary: true, run: () => openUrl("https://github.com/moonlight-stream/moonlight-qt/releases")}]
+                    })
                 }
 
                 // Hardware acceleration and unmapped gamepads are checked asynchronously
@@ -91,140 +99,255 @@ ApplicationWindow {
 
     function hasHardwareAccelerationChanged() {
         if (!SystemProperties.hasHardwareAcceleration && StreamingPreferences.videoDecoderSelection !== StreamingPreferences.VDS_FORCE_SOFTWARE) {
-            noHwDecoderDialog.open()
+            showError(qsTr("No hardware video decoder"),
+                      qsTr("Moonlight couldn't find a working hardware decoder. Streams may stutter or lag."),
+                      "https://github.com/moonlight-stream/moonlight-docs/wiki/Fixing-Hardware-Decoding-Problems")
         }
     }
 
     function hasUnmappedGamepadsChanged() {
         if (SystemProperties.unmappedGamepads) {
-            unmappedGamepadDialog.unmappedGamepads = SystemProperties.unmappedGamepads
-            unmappedGamepadDialog.open()
+            showError(qsTr("Gamepad not recognized"),
+                      qsTr("Moonlight has no button mapping for:") + "\n" + SystemProperties.unmappedGamepads,
+                      "https://github.com/moonlight-stream/moonlight-docs/wiki/Gamepad-Mapping")
         }
     }
 
-    // It would be better to use TextMetrics here, but it always lays out
-    // the text slightly more compactly than real Text does in ToolTip,
-    // causing unexpected line breaks to be inserted
-    Text {
-        id: tooltipTextLayoutHelper
-        visible: false
-        font: ToolTip.toolTip.font
-        text: ToolTip.toolTip.text
-    }
-
-    // This configures the maximum width of the singleton attached QML ToolTip. If left unconstrained,
-    // it will never insert a line break and just extend on forever.
-    ToolTip.toolTip.contentWidth: Math.min(tooltipTextLayoutHelper.width, 400)
+    // ---- For the pages ----
 
     function goBack() {
-        if (stackView.busy) {
+        if (!navigationEnabled) {
             return
         }
 
-        if (clearOnBack) {
+        if (stackView.depth <= 1) {
+            ask({
+                title: qsTr("Quit Moonlight?"),
+                buttons: [{text: qsTr("Stay")}, {text: qsTr("Quit"), primary: true, run: () => Qt.quit()}]
+            })
+        }
+        else if (clearOnBack) {
             // Pop all items except the first one
-            stackView.pop(null)
             clearOnBack = false
+            stackView.pop(null, StackView.Immediate)
         }
         else {
-            stackView.pop()
+            stackView.pop(StackView.Immediate)
         }
     }
 
-    function openSettings() {
-        // Don't use settingsButton.activate() here, since that does nothing
-        // on our screens that hide the toolbar
-        if (navigationEnabled) {
-            settingsButton.clicked()
+    function openSettings(section) {
+        if (!navigationEnabled || stackView.currentItem.isSettings) {
+            return
         }
+        stackView.push("qrc:/gui/SettingsView.qml", section ? {section: section} : {}, StackView.Immediate)
+    }
+
+    function openProfilePicker() {
+        if (!navigationEnabled) {
+            return
+        }
+        var ids = StreamingProfileManager.profileIds()
+        var names = StreamingProfileManager.profileNames()
+        var entries = ids.map((id, i) => ({
+            text: names[i],
+            checked: id === StreamingProfileManager.activeProfileId,
+            run: () => StreamingProfileManager.setActiveProfile(id)
+        }))
+        if (!stackView.currentItem.isSettings) {
+            entries.push({heading: " "})
+            entries.push({text: qsTr("Manage profiles"), icon: "settings", run: () => openSettings("profiles")})
+        }
+        openSheet({
+            title: qsTr("Streaming profile"),
+            subtitle: qsTr("Picture, sound and session settings for your next stream"),
+            entries: entries,
+            startChecked: true
+        })
+    }
+
+    function openSheet(properties) {
+        return overlay.open(sheetComponent, properties)
+    }
+
+    function ask(properties) {
+        return overlay.open(dialogComponent, properties)
+    }
+
+    // closed() is called however the message goes away
+    function showError(title, text, helpUrl, closed) {
+        var buttons = [{text: qsTr("OK"), run: closed}]
+        if (helpUrl && SystemProperties.hasBrowser) {
+            buttons.push({text: qsTr("Help"), run: function() {
+                openUrl(helpUrl)
+                if (closed) {
+                    closed()
+                }
+            }})
+        }
+        var dialog = ask({title: title, text: text, iconName: "warning", iconColor: Theme.warning, buttons: buttons})
+        if (closed) {
+            dialog.cancelled.connect(closed)
+        }
+        return dialog
+    }
+
+    function closeOverlays() {
+        overlay.closeAll()
+    }
+
+    function showToast(message) {
+        toast.show(message)
+    }
+
+    function hideToast() {
+        toast.open = false
+    }
+
+    // TODO need to make sure browser is brought to foreground.
+    function openUrl(url) {
+        Qt.openUrlExternally(url)
+    }
+
+    function focusPage() {
+        if (stackView.currentItem) {
+            stackView.currentItem.forceActiveFocus()
+        }
+    }
+
+    // Box art cropped to a size and with rounded corners
+    function tileUrl(url, width, height, radius, collectorGame) {
+        if (!url) {
+            return ""
+        }
+        var ratio = Screen.devicePixelRatio
+        return "image://art/tile/" + Math.round(width * ratio) + "/" + Math.round(height * ratio) + "/" + Math.round(radius * ratio) +
+               "/" + (collectorGame ? 1 : 0) + "/" + encodeURIComponent(url)
+    }
+
+    // ---- The scene ----
+
+    Backdrop {
+        anchors.fill: parent
+        kind: stackView.currentItem && stackView.currentItem.backdrop || "calm"
+        artUrl: stackView.currentItem && stackView.currentItem.backdropArt || ""
     }
 
     StackView {
         id: stackView
         anchors.fill: parent
         focus: true
-        pushEnter: Transition {
-            ParallelAnimation {
-                NumberAnimation { property: "x"; from: stackView.width * 0.06; to: 0; duration: 200; easing.type: Easing.OutCubic }
-                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200; easing.type: Easing.OutCubic }
-            }
-        }
-        pushExit: Transition {
-            ParallelAnimation {
-                NumberAnimation { property: "x"; from: 0; to: -stackView.width * 0.04; duration: 180; easing.type: Easing.InOutCubic }
-                NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 180; easing.type: Easing.InOutCubic }
-            }
-        }
-        popEnter: Transition {
-            ParallelAnimation {
-                NumberAnimation { property: "x"; from: -stackView.width * 0.04; to: 0; duration: 200; easing.type: Easing.OutCubic }
-                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200; easing.type: Easing.OutCubic }
-            }
-        }
-        popExit: Transition {
-            ParallelAnimation {
-                NumberAnimation { property: "x"; from: 0; to: stackView.width * 0.06; duration: 180; easing.type: Easing.InOutCubic }
-                NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 180; easing.type: Easing.InOutCubic }
-            }
-        }
 
         Component.onCompleted: {
             // Perform our early initialization before constructing
             // the initial view and pushing it to the StackView
             doEarlyInit()
-            push(initialView)
+            push(initialView, {}, StackView.Immediate)
         }
 
         onCurrentItemChanged: {
-            // Ensure focus travels to the next view when going back
-            if (currentItem) {
-                currentItem.forceActiveFocus()
-            }
-        }
-
-        Keys.onEscapePressed: {
-            if (!navigationEnabled) {
+            if (!currentItem) {
                 return
             }
 
-            if (depth > 1) {
-                goBack()
+            overlay.closeAll()
+            focusPage()
+
+            // Pages switch at once and take input right away. Only the picture
+            // eases in. Session pages don't, since nothing may animate while
+            // the decoder is being probed.
+            pageEnter.stop()
+            if (!currentItem.isSession && Theme.motion) {
+                pageEnter.start()
             }
             else {
-                quitConfirmationDialog.open()
+                stackView.opacity = 1
+                pageShift.y = 0
             }
         }
 
-        Keys.onBackPressed: {
-            if (!navigationEnabled) {
+        transform: Translate { id: pageShift }
+
+        ParallelAnimation {
+            id: pageEnter
+            NumberAnimation { target: stackView; property: "opacity"; from: 0; to: 1; duration: Theme.normal; easing.type: Easing.OutCubic }
+            NumberAnimation { target: pageShift; property: "y"; from: Theme.px(14); to: 0; duration: Theme.normal; easing.type: Easing.OutCubic }
+        }
+
+        Keys.onPressed: (event) => {
+            switch (event.key) {
+            case Qt.Key_Escape:
+            case Qt.Key_Back:
+                if (!event.isAutoRepeat) {
+                    goBack()
+                }
+                break
+            case Qt.Key_Hangup:
+            case Qt.Key_S:
+                openSettings()
+                break
+            case Qt.Key_Call:
+            case Qt.Key_P:
+                openProfilePicker()
+                break
+            default:
                 return
             }
-
-            if (depth > 1) {
-                goBack()
-            }
-            else {
-                quitConfirmationDialog.open()
-            }
-        }
-
-        Keys.onMenuPressed: {
-            openSettings()
-        }
-
-        // This is a keypress we've reserved for letting the
-        // SdlGamepadKeyNavigation object tell us to show settings
-        // when Menu is consumed by a focused control.
-        Keys.onHangupPressed: {
-            openSettings()
-        }
-
-        // Gamepad Y sends Key_Call instead so the reconnect screen can
-        // tell it apart from Start; everywhere else it still means settings.
-        Keys.onCallPressed: {
-            openSettings()
+            event.accepted = true
         }
     }
+
+    HintBar {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        visible: Theme.showFocus && overlay.topLayer === null
+        hints: stackView.currentItem && stackView.currentItem.hints || []
+    }
+
+    OverlayHost {
+        id: overlay
+        anchors.fill: parent
+    }
+
+    HintBar {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        visible: Theme.showFocus && overlay.topLayer !== null
+        hints: overlay.hints
+    }
+
+    Toast {
+        id: toast
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Theme.hintHeight + Theme.s4
+    }
+
+    Component {
+        id: sheetComponent
+        Sheet {}
+    }
+
+    Component {
+        id: dialogComponent
+        MessageDialog {}
+    }
+
+    Shortcut {
+        enabled: window.navigationEnabled && overlay.topLayer === null
+        sequences: [StandardKey.Preferences]
+        onActivated: openSettings()
+    }
+
+    Shortcut {
+        enabled: window.navigationEnabled && SystemProperties.hasBrowser
+        sequences: [StandardKey.HelpContents]
+        onActivated: openUrl("https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide")
+    }
+
+    // ---- Polling ----
 
     // This timer keeps us polling for 5 minutes of inactivity
     // to allow the user to work with Moonlight on a second display
@@ -294,354 +417,5 @@ ApplicationWindow {
 
         // Poll for gamepad input only when the window is in focus
         SdlGamepadKeyNavigation.notifyWindowFocus(visible && active)
-    }
-
-    function navigateTo(url, objectType)
-    {
-        if (stackView.busy) {
-            return
-        }
-
-        var existingItem = stackView.find(function(item, index) {
-            return item instanceof objectType
-        })
-
-        if (existingItem !== null) {
-            // Pop to the existing item
-            stackView.pop(existingItem)
-        }
-        else {
-            // Create a new item
-            stackView.push(url)
-        }
-    }
-
-    header: ToolBar {
-        id: toolBar
-        // The host-select, app-grid, and coverflow screens have their own
-        // full-bleed aurora backgrounds and bespoke header chrome
-        // (wordmark/status pill on Host Select, host/search pill row on App
-        // Grid and Coverflow) -- the generic "Computers" toolbar chrome
-        // doesn't belong on top of any of them, so hide it there only.
-        // Settings/etc. still use this stock toolbar unchanged.
-        // ApplicationWindow already collapses an invisible header's space
-        // automatically (same idiom used by addPcButton elsewhere in this
-        // file) -- do NOT also bind height/anchors margins to visibility,
-        // that fights the window's internal header layout and causes a
-        // relayout feedback loop that pegs the UI thread.
-        visible: !window.streamActive && !(stackView.currentItem instanceof PcView) && !(stackView.currentItem instanceof AppView) && !(stackView.currentItem instanceof AppCoverflowView)
-        height: 60
-        anchors.topMargin: 5
-        anchors.bottomMargin: 5
-
-        Label {
-            id: titleLabel
-            visible: toolBar.width > 700
-            anchors.fill: parent
-            text: stackView.currentItem.objectName
-            font.pointSize: 20
-            elide: Label.ElideRight
-            horizontalAlignment: Qt.AlignHCenter
-            verticalAlignment: Qt.AlignVCenter
-        }
-
-        RowLayout {
-            spacing: 10
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
-            anchors.fill: parent
-
-            NavigableToolButton {
-                // Only make the button visible if the user has navigated somewhere.
-                visible: stackView.depth > 1
-
-                iconSource: "qrc:/res/arrow_left.svg"
-
-                onClicked: goBack()
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            // This label will appear when the window gets too small and
-            // we need to ensure the toolbar controls don't collide
-            Label {
-                id: titleRowLabel
-                font.pointSize: titleLabel.font.pointSize
-                elide: Label.ElideRight
-                horizontalAlignment: Qt.AlignHCenter
-                verticalAlignment: Qt.AlignVCenter
-                Layout.fillWidth: true
-
-                // We need this label to always be visible so it can occupy
-                // the remaining space in the RowLayout. To "hide" it, we
-                // just set the text to empty string.
-                text: !titleLabel.visible ? stackView.currentItem.objectName : ""
-            }
-
-            Label {
-                id: versionLabel
-                visible: stackView.currentItem instanceof SettingsView
-                text: qsTr("Version %1").arg(SystemProperties.versionString)
-                font.pointSize: 12
-                horizontalAlignment: Qt.AlignRight
-                verticalAlignment: Qt.AlignVCenter
-            }
-
-            NavigableToolButton {
-                id: discordButton
-                visible: SystemProperties.hasBrowser &&
-                         stackView.currentItem instanceof SettingsView
-
-                iconSource: "qrc:/res/discord.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Join our community on Discord")
-
-                // TODO need to make sure browser is brought to foreground.
-                onClicked: Qt.openUrlExternally("https://moonlight-stream.org/discord");
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            NavigableToolButton {
-                id: addPcButton
-                visible: stackView.currentItem instanceof PcView
-
-                iconSource:  "qrc:/res/ic_add_to_queue_white_48px.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Add PC manually") + (newPcShortcut.nativeText ? (" ("+newPcShortcut.nativeText+")") : "")
-
-                Shortcut {
-                    id: newPcShortcut
-                    enabled: window.navigationEnabled && stackView.currentItem instanceof PcView
-                    sequence: StandardKey.New
-                    onActivated: addPcButton.clicked()
-                }
-
-                onClicked: {
-                    addPcDialog.open()
-                }
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            NavigableToolButton {
-                property string browserUrl: ""
-
-                id: updateButton
-
-                iconSource: "qrc:/res/update.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered || visible
-
-                // Invisible until we get a callback notifying us that
-                // an update is available
-                visible: false
-
-                onClicked: {
-                    if (SystemProperties.hasBrowser) {
-                        Qt.openUrlExternally(browserUrl);
-                    }
-                }
-
-                function updateAvailable(version, url)
-                {
-                    ToolTip.text = qsTr("Update available for Moonlight: Version %1").arg(version)
-                    updateButton.browserUrl = url
-                    updateButton.visible = true
-                }
-
-                Component.onCompleted: {
-                    AutoUpdateChecker.onUpdateAvailable.connect(updateAvailable)
-                    AutoUpdateChecker.start()
-                }
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            NavigableToolButton {
-                id: helpButton
-                visible: SystemProperties.hasBrowser
-
-                iconSource: "qrc:/res/question_mark.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Help") + (helpShortcut.nativeText ? (" ("+helpShortcut.nativeText+")") : "")
-
-                Shortcut {
-                    id: helpShortcut
-                    enabled: window.navigationEnabled && SystemProperties.hasBrowser
-                    sequence: StandardKey.HelpContents
-                    onActivated: helpButton.clicked()
-                }
-
-                // TODO need to make sure browser is brought to foreground.
-                onClicked: Qt.openUrlExternally("https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide");
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            NavigableToolButton {
-                // TODO: Implement gamepad mapping then unhide this button
-                visible: false
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Gamepad Mapper")
-
-                iconSource: "qrc:/res/ic_videogame_asset_white_48px.svg"
-
-                onClicked: navigateTo("qrc:/gui/GamepadMapper.qml", GamepadMapper)
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            NavigableToolButton {
-                id: settingsButton
-
-                iconSource:  "qrc:/res/settings.svg"
-
-                onClicked: navigateTo("qrc:/gui/SettingsView.qml", SettingsView)
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-
-                Shortcut {
-                    id: settingsShortcut
-                    enabled: window.navigationEnabled
-                    sequence: StandardKey.Preferences
-                    onActivated: settingsButton.clicked()
-                }
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Settings") + (settingsShortcut.nativeText ? (" ("+settingsShortcut.nativeText+")") : "")
-            }
-        }
-    }
-
-    ErrorMessageDialog {
-        id: noHwDecoderDialog
-        text: qsTr("No functioning hardware accelerated video decoder was detected by Moonlight. " +
-                   "Your streaming performance may be severely degraded in this configuration.")
-        helpText: qsTr("Click the Help button for more information on solving this problem.")
-        helpUrl: "https://github.com/moonlight-stream/moonlight-docs/wiki/Fixing-Hardware-Decoding-Problems"
-    }
-
-    NavigableMessageDialog {
-        id: wow64Dialog
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        text: qsTr("This version of Moonlight isn't optimized for your PC. Please download the '%1' version of Moonlight for the best streaming performance.").arg(SystemProperties.friendlyNativeArchName)
-        onAccepted: {
-            Qt.openUrlExternally("https://github.com/moonlight-stream/moonlight-qt/releases");
-        }
-    }
-
-    ErrorMessageDialog {
-        id: unmappedGamepadDialog
-        property string unmappedGamepads : ""
-        text: qsTr("Moonlight detected gamepads without a mapping:") + "\n" + unmappedGamepads
-        helpTextSeparator: "\n\n"
-        helpText: qsTr("Click the Help button for information on how to map your gamepads.")
-        helpUrl: "https://github.com/moonlight-stream/moonlight-docs/wiki/Gamepad-Mapping"
-    }
-
-    // This dialog appears when quitting via keyboard or gamepad button
-    NavigableMessageDialog {
-        id: quitConfirmationDialog
-        standardButtons: Dialog.Yes | Dialog.No
-        text: qsTr("Are you sure you want to quit?")
-        // For keyboard/gamepad navigation
-        onAccepted: Qt.quit()
-    }
-
-    // HACK: This belongs in StreamSegue but keeping a dialog around after the parent
-    // dies can trigger bugs in Qt 5.12 that cause the app to crash. For now, we will
-    // host this dialog in a QML component that is never destroyed.
-    //
-    // To repro: Start a stream, cut the network connection to trigger the "Connection
-    // terminated" dialog, wait until the app grid times out back to the PC grid, then
-    // try to dismiss the dialog.
-    ErrorMessageDialog {
-        id: streamSegueErrorDialog
-
-        property bool quitAfter: false
-
-        onClosed: {
-            if (quitAfter) {
-                Qt.quit()
-            }
-
-            // StreamSegue assumes its dialog will be re-created each time we
-            // start streaming, so fake it by wiping out the text each time.
-            text = ""
-        }
-    }
-
-    NavigableDialog {
-        id: addPcDialog
-        property string label: qsTr("Enter the IP address of your host PC:")
-
-        standardButtons: Dialog.Ok | Dialog.Cancel
-
-        onOpened: {
-            // Force keyboard focus on the textbox so keyboard navigation works
-            editText.forceActiveFocus()
-        }
-
-        onClosed: {
-            editText.clear()
-        }
-
-        onAccepted: {
-            if (editText.text) {
-                ComputerManager.addNewHostManually(editText.text.trim())
-            }
-        }
-
-        ColumnLayout {
-            Label {
-                text: addPcDialog.label
-                font.bold: true
-            }
-
-            TextField {
-                id: editText
-                Layout.fillWidth: true
-                focus: true
-
-                Keys.onReturnPressed: {
-                    addPcDialog.accept()
-                }
-
-                Keys.onEnterPressed: {
-                    addPcDialog.accept()
-                }
-            }
-        }
     }
 }

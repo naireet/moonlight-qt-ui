@@ -1,11 +1,14 @@
 #include "quitstream.h"
 
+#include "backend/boxartmanager.h"
 #include "backend/computermanager.h"
 #include "backend/computerseeker.h"
 #include "streaming/session.h"
 
 #include <QCoreApplication>
+#include <utility>
 #include <QTimer>
+#include <QUrl>
 
 #define COMPUTER_SEEK_TIMEOUT 10000
 
@@ -106,10 +109,37 @@ public:
         }
     }
 
+    QVariantMap getTarget() const
+    {
+        QString computerName = m_ComputerName;
+        QString appName, boxArt;
+
+        QSharedPointer<NvComputer> computer;
+        if (m_ComputerSeeker != nullptr) {
+            computer = m_ComputerSeeker->findMatchingComputer();
+        }
+        if (computer) {
+            QReadLocker lock(&computer->lock);
+            computerName = computer->name;
+            for (const NvApp& app : std::as_const(computer->appList)) {
+                if (computer->currentGameId != 0 && app.id == computer->currentGameId) {
+                    appName = app.name;
+                    QString path = BoxArtManager::getCachedBoxArtPath(computer.data(), app.id);
+                    if (!path.isEmpty()) {
+                        boxArt = QUrl::fromLocalFile(path).toString();
+                    }
+                    break;
+                }
+            }
+        }
+
+        return { { "computer", computerName }, { "app", appName }, { "boxArt", boxArt } };
+    }
+
     Launcher *q_ptr;
     ComputerManager *m_ComputerManager;
     QString m_ComputerName;
-    ComputerSeeker *m_ComputerSeeker;
+    ComputerSeeker *m_ComputerSeeker = nullptr;
     State m_State;
     QTimer *m_TimeoutTimer;
 };
@@ -137,6 +167,12 @@ void Launcher::execute(ComputerManager *manager)
     Event event(Event::Executed);
     event.computerManager = manager;
     d->handleEvent(event);
+}
+
+QVariantMap Launcher::target() const
+{
+    Q_D(const Launcher);
+    return d->getTarget();
 }
 
 bool Launcher::isExecuted() const

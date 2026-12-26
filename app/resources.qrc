@@ -1,26 +1,55 @@
 <RCC>
     <qresource prefix="/">
-        <file>res/ic_videogame_asset_white_48px.svg</file>
-        <file>res/desktop_windows-48px.svg</file>
-        <file>res/ic_add_to_queue_white_48px.svg</file>
-        <file>res/ic_grid_view.svg</file>
-        <file>res/ic_view_carousel.svg</file>
-        <file>res/baseline-lock-24px.svg</file>
-        <file>res/play_arrow_FILL1_wght700_GRAD200_opsz48.svg</file>
-        <file>res/baseline-warning-24px.svg</file>
-        <file>res/warning_FILL1_wght300_GRAD200_opsz24.svg</file>
-        <file>res/stop_FILL1_wght700_GRAD200_opsz48.svg</file>
         <file>res/no_app_image.png</file>
-        <file>res/settings.svg</file>
-        <file>res/person.svg</file>
-        <file>res/arrow_left.svg</file>
-        <file>res/question_mark.svg</file>
         <file>res/moonlight.svg</file>
-        <file>res/update.svg</file>
-        <file>res/baseline-help_outline-24px.svg</file>
-        <file>res/baseline-error_outline-24px.svg</file>
-        <file>res/baseline-check_circle_outline-24px.svg</file>
-        <file>res/discord.svg</file>
+        <file>res/ui/audio.svg</file>
+        <file>res/ui/back.svg</file>
+        <file>res/ui/backspace.svg</file>
+        <file>res/ui/chat.svg</file>
+        <file>res/ui/check.svg</file>
+        <file>res/ui/chevron-down.svg</file>
+        <file>res/ui/chevron-right.svg</file>
+        <file>res/ui/circle.svg</file>
+        <file>res/ui/clock.svg</file>
+        <file>res/ui/copy.svg</file>
+        <file>res/ui/coverflow.svg</file>
+        <file>res/ui/cross.svg</file>
+        <file>res/ui/download.svg</file>
+        <file>res/ui/dpad.svg</file>
+        <file>res/ui/exit.svg</file>
+        <file>res/ui/eye-off.svg</file>
+        <file>res/ui/eye.svg</file>
+        <file>res/ui/gamepad.svg</file>
+        <file>res/ui/gauge.svg</file>
+        <file>res/ui/grid.svg</file>
+        <file>res/ui/help.svg</file>
+        <file>res/ui/info.svg</file>
+        <file>res/ui/library.svg</file>
+        <file>res/ui/lock.svg</file>
+        <file>res/ui/menu.svg</file>
+        <file>res/ui/monitor-off.svg</file>
+        <file>res/ui/monitor.svg</file>
+        <file>res/ui/moon.svg</file>
+        <file>res/ui/mouse.svg</file>
+        <file>res/ui/move.svg</file>
+        <file>res/ui/ok.svg</file>
+        <file>res/ui/palette.svg</file>
+        <file>res/ui/pencil.svg</file>
+        <file>res/ui/play.svg</file>
+        <file>res/ui/plus.svg</file>
+        <file>res/ui/power.svg</file>
+        <file>res/ui/profile.svg</file>
+        <file>res/ui/reset.svg</file>
+        <file>res/ui/settings.svg</file>
+        <file>res/ui/shift.svg</file>
+        <file>res/ui/space.svg</file>
+        <file>res/ui/square.svg</file>
+        <file>res/ui/star.svg</file>
+        <file>res/ui/trash.svg</file>
+        <file>res/ui/triangle.svg</file>
+        <file>res/ui/warning.svg</file>
+        <file>res/ui/wifi.svg</file>
+        <file>res/ui/zap.svg</file>
         <file>languages/qml_de.ts</file>
         <file>languages/qml_de.qm</file>
         <file>languages/qml_fr.ts</file>
@@ -84,6 +113,8 @@
     </qresource>
     <qresource prefix="/data">
         <file alias="gamecontrollerdb.txt">SDL_GameControllerDB/gamecontrollerdb.txt</file>
+        <file alias="Manrope-Regular.ttf">fonts/Manrope-Regular.ttf</file>
+        <file alias="Manrope-Bold.ttf">fonts/Manrope-Bold.ttf</file>
         <file alias="ModeSeven.ttf">ModeSeven.ttf</file>
         <file alias="JetBrainsMono.ttf">JetBrainsMono.ttf</file>
         <file alias="egl_nv12.frag">shaders/egl_nv12.frag</file>

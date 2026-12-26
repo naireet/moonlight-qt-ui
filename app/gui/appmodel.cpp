@@ -530,6 +530,56 @@ void AppModel::commitFavoriteOrder()
     m_ComputerManager->clientSideAttributeUpdated(m_Computer);
 }
 
+void AppModel::beginFavoriteMove()
+{
+    QReadLocker lock(&m_Computer->lock);
+    m_SavedFavoriteOrder.clear();
+    for (const NvApp& app : std::as_const(m_Computer->appList)) {
+        if (app.favorite) {
+            m_SavedFavoriteOrder.insert(app.id, app.favoriteOrder);
+        }
+    }
+}
+
+void AppModel::cancelFavoriteMove()
+{
+    {
+        QWriteLocker lock(&m_Computer->lock);
+        for (NvApp& app : m_Computer->appList) {
+            auto it = m_SavedFavoriteOrder.constFind(app.id);
+            if (app.favorite && it != m_SavedFavoriteOrder.constEnd()) {
+                app.favoriteOrder = it.value();
+            }
+        }
+    }
+
+    m_ComputerManager->clientSideAttributeUpdated(m_Computer);
+}
+
+int AppModel::indexOfApp(int appId)
+{
+    for (int i = 0; i < m_VisibleApps.count(); i++) {
+        if (m_VisibleApps[i].id == appId) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+QVariantMap AppModel::get(int appIndex)
+{
+    QVariantMap app;
+    if (appIndex >= 0 && appIndex < m_VisibleApps.count()) {
+        const QHash<int, QByteArray> roles = roleNames();
+        for (auto it = roles.constBegin(); it != roles.constEnd(); ++it) {
+            app.insert(QString::fromLatin1(it.value()), data(createIndex(appIndex, 0), it.key()));
+        }
+    }
+
+    return app;
+}
+
 bool AppModel::isGameModeAvailable()
 {
     return GameMode::isAvailable();
